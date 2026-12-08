@@ -2078,8 +2078,8 @@ export class TelegramService {
         { text: `🔇 Muted Users (${summary.mutedUsers.length})`, callback_data: 'adm_list:mute:0', style: 'primary' }
       ],
       [
-        { text: '🔄 Refresh', callback_data: 'adm_dash', style: 'success' },
-        { text: '✖️ Close', callback_data: 'adm_close', style: 'secondary' }
+        { text: '🔄 Refresh', callback_data: 'adm_dash', style: 'primary' },
+        { text: '✖️ Close', callback_data: 'adm_close', style: 'danger' }
       ]
     ];
 
@@ -2128,7 +2128,7 @@ export class TelegramService {
     if (totalPages > 1) {
       const navRow: any[] = [];
       if (safePage > 0) {
-        navRow.push({ text: '◀️ Prev', callback_data: `adm_list:${kind}:${safePage - 1}`, style: 'secondary' });
+        navRow.push({ text: '◀️ Prev', callback_data: `adm_list:${kind}:${safePage - 1}`, style: 'primary' });
       }
       if (safePage < totalPages - 1) {
         navRow.push({ text: 'Next ▶️', callback_data: `adm_list:${kind}:${safePage + 1}`, style: 'primary' });
@@ -2137,7 +2137,7 @@ export class TelegramService {
     }
 
     keyboard.push([
-      { text: '⬅️ Back', callback_data: 'adm_dash', style: 'secondary' },
+      { text: '⬅️ Back', callback_data: 'adm_dash', style: 'primary' },
       { text: '✖️ Close', callback_data: 'adm_close', style: 'danger' }
     ]);
 
@@ -2175,7 +2175,7 @@ export class TelegramService {
     const isTemp = Boolean(untilIso);
     const keyboard: any[][] = [
       [
-        { text: '➖ Decrease', callback_data: `adm_adj:${kind}:${user.userId}:dec:${page}`, style: 'secondary' },
+        { text: '➖ Decrease', callback_data: `adm_adj:${kind}:${user.userId}:dec:${page}`, style: 'primary' },
         { text: '➕ Increase', callback_data: `adm_adj:${kind}:${user.userId}:inc:${page}`, style: 'primary' }
       ],
       isTemp
@@ -2187,7 +2187,7 @@ export class TelegramService {
             { text: kind === 'ban' ? '✅ Unban' : '🔊 Unmute', callback_data: `adm_un:${kind}:${user.userId}:${page}`, style: 'success' }
           ],
       [
-        { text: '⬅️ Back', callback_data: `adm_list:${kind}:${page}`, style: 'secondary' },
+        { text: '⬅️ Back', callback_data: `adm_list:${kind}:${page}`, style: 'primary' },
         { text: '🏠 Dashboard', callback_data: 'adm_dash', style: 'primary' }
       ]
     ];
@@ -7534,12 +7534,45 @@ export class TelegramService {
     activeAISessions.set(key, session);
 
     if (!arg) {
+      const defaultActivationText =
+        `🤖 <b>AI Agent Activated</b>\n\n` +
+        `Hello <b>${this.escapeHtml(displayName)}</b>! I'm ready to assist you.\n` +
+        `<i>Turns off automatically after ${idleMins} minute${idleMins === 1 ? '' : 's'} of inactivity (send <code>/ai off</code> to exit).</i>`;
+
+      const aiTpl = await storage.getTemplate('AI_ACTIVATION_MESSAGE').catch(() => null);
+      let rawTplContent = String(aiTpl?.content || '').trim();
+      if (
+        aiTpl?.rawText &&
+        Array.isArray(aiTpl?.entities) &&
+        aiTpl.entities.length > 0 &&
+        !/<tg-emoji\b/i.test(rawTplContent)
+      ) {
+        rawTplContent = this.convertTelegramEntitiesToHtml(aiTpl.rawText, aiTpl.entities, 0);
+      }
+
+      const rawFirstName = String(message.from?.first_name || '').trim() || displayName;
+      const rawUsernameHandle = message.from?.username
+        ? `@${String(message.from.username).replace(/^@+/, '').trim()}`
+        : displayName;
+      const safeName = this.escapeHtml(displayName);
+      const safeFirstName = this.escapeHtml(rawFirstName);
+      const safeUsername = this.escapeHtml(rawUsernameHandle);
+      const safeUserId = this.escapeHtml(fromId || 'Unknown');
+      const safeTimeout = this.escapeHtml(String(idleMins));
+
+      const finalActivationText = rawTplContent
+        ? rawTplContent
+            .replace(/@?\{@?username\}/gi, safeUsername)
+            .replace(/\{first_name\}|\{firstname\}|\{first\}/gi, safeFirstName)
+            .replace(/\{name\}|\{user_name\}|\{fullname\}/gi, safeName)
+            .replace(/\{user_id\}|\{userid\}|\{id\}/gi, safeUserId)
+            .replace(/\{timeout_minutes\}|\{timeout\}|\{idle_minutes\}/gi, safeTimeout)
+            .replace(/@@([a-zA-Z0-9_]+)/g, '@$1')
+        : defaultActivationText;
+
       await this.callTelegramApi('sendMessage', {
         chat_id: chatId,
-        text:
-          `🤖 <b>AI Agent Activated</b>\n\n` +
-          `Hello <b>${this.escapeHtml(displayName)}</b>! I'm ready to assist you.\n` +
-          `<i>Turns off automatically after ${idleMins} minute${idleMins === 1 ? '' : 's'} of inactivity (send <code>/ai off</code> to exit).</i>`,
+        text: finalActivationText,
         parse_mode: 'HTML',
         ...(isGroup && message.message_id ? { reply_to_message_id: message.message_id } : {}),
         ...(message.message_thread_id ? { message_thread_id: message.message_thread_id } : {})

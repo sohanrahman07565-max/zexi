@@ -717,6 +717,13 @@ export const DEFAULT_TEMPLATES: Record<string, MessageTemplate> = {
     description: 'Main text displayed on the verification screen when a user has not joined all mandatory channels/groups',
     content: "🔒 <b>Channel Membership Required</b>\n\nTo use <code>{bot_name}</code> and access your requested content, please join our official channel(s) below:\n\n{channel_list}\n\n👇 <i>Tap the channel buttons below to join, then press <b>Verify / Try Again</b>.</i>",
     variables: ['channel_list', 'user_name', 'user_id', 'bot_name']
+  },
+  AI_ACTIVATION_MESSAGE: {
+    key: 'AI_ACTIVATION_MESSAGE',
+    name: 'AI Activation Message (/ai)',
+    description: 'Greeting message sent when a user activates the interactive /ai agent session',
+    content: "🤖 <b>AI Agent Activated</b>\n\nHello <b>{name}</b>! I'm ready to assist you.\n<i>Turns off automatically after {timeout_minutes} minute(s) of inactivity (send <code>/ai off</code> to exit).</i>",
+    variables: ['name', 'first_name', 'username', 'user_id', 'timeout_minutes']
   }
 };
 
@@ -1346,6 +1353,13 @@ export class SharedStorageService {
         ...DEFAULT_TEMPLATES.GROUP_WELCOME_MESSAGE,
         ...cleanedLoadedTemplates.GROUP_WELCOME_MESSAGE,
         variables: DEFAULT_TEMPLATES.GROUP_WELCOME_MESSAGE.variables
+      };
+    }
+    if (cleanedLoadedTemplates.AI_ACTIVATION_MESSAGE) {
+      cleanedLoadedTemplates.AI_ACTIVATION_MESSAGE = {
+        ...DEFAULT_TEMPLATES.AI_ACTIVATION_MESSAGE,
+        ...cleanedLoadedTemplates.AI_ACTIVATION_MESSAGE,
+        variables: DEFAULT_TEMPLATES.AI_ACTIVATION_MESSAGE.variables
       };
     }
 

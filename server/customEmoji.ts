@@ -737,44 +737,54 @@ export function buildInlineKeyboardButton<T extends Record<string, any>>(
   if (!btn || typeof btn !== 'object') return btn;
   if (typeof btn.text !== 'string') return btn;
 
+  const normalizedStyle = typeof btn.style === 'string' ? btn.style.trim().toLowerCase() : '';
+  const validStyle =
+    normalizedStyle === 'primary' || normalizedStyle === 'danger' || normalizedStyle === 'success'
+      ? normalizedStyle
+      : undefined;
+
+  const { style: _rawStyle, ...btnBase } = btn as any;
+  const withValidStyle = (obj: Record<string, any>): T =>
+    (validStyle ? { ...obj, style: validStyle } : obj) as T;
+
   const cleanText = sanitizeButtonLabel(btn.text).normalize('NFC');
 
   // Priority 1: Explicit <tg-emoji emoji-id="..."> or {emoji:...} in raw button text
   const explicit = extractExplicitButtonEmojiFromRaw(btn.text, customMap);
   if (explicit) {
-    return {
-      ...btn,
+    return withValidStyle({
+      ...btnBase,
       text: explicit.strippedText || cleanText || '✨',
       icon_custom_emoji_id: explicit.customEmojiId
-    };
+    });
   }
 
   // Priority 2: Explicitly attached icon_custom_emoji_id
   const existingIconId = typeof btn.icon_custom_emoji_id === 'string' ? btn.icon_custom_emoji_id.trim() : '';
   if (isValidCustomEmojiId(existingIconId)) {
-    return {
-      ...btn,
+    return withValidStyle({
+      ...btnBase,
       text: cleanText,
       icon_custom_emoji_id: existingIconId
-    };
+    });
   }
 
   // Priority 3: Emoji Store mapping for any emoji inside the button label
   const matched = extractButtonEmojiMatch(cleanText, customMap);
   if (matched) {
-    return {
-      ...btn,
+    return withValidStyle({
+      ...btnBase,
       text: matched.strippedText,
       icon_custom_emoji_id: matched.customEmojiId
-    };
+    });
   }
 
-  if ('icon_custom_emoji_id' in btn) {
-    const { icon_custom_emoji_id: _unused, ...rest } = btn as any;
-    return { ...rest, text: cleanText } as T;
+  if ('icon_custom_emoji_id' in btnBase) {
+    const { icon_custom_emoji_id: _unused, ...rest } = btnBase;
+    return withValidStyle({ ...rest, text: cleanText });
   }
 
-  return { ...btn, text: cleanText };
+  return withValidStyle({ ...btnBase, text: cleanText });
 }
 
 /**
