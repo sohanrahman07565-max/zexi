@@ -92,27 +92,45 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
   const parseButtonPreviewMarkup = (raw: string | undefined, fallback: string) => {
     const str = String(raw || '').trim();
     if (!str) return { customEmojiId: '', label: fallback };
-    const pairMatch = str.match(
-      /<tg-emoji\b[^>]*\bemoji-id\s*=\s*(?:["']|&quot;|&#39;)?(\d{5,30})(?:["']|&quot;|&#39;)?[^>]*>([\s\S]*?)<\/tg-emoji>/i
-    );
-    const singleMatch = pairMatch
-      ? null
-      : str.match(
-          /<tg-emoji\b[^>]*\bemoji-id\s*=\s*(?:["']|&quot;|&#39;)?(\d{5,30})(?:["']|&quot;|&#39;)?[^>]*>/i
-        );
-    const match = pairMatch || singleMatch;
-    if (!match?.[1]) return { customEmojiId: '', label: str };
+
     const stripAll = (input: string) =>
       input
         .replace(/<tg-emoji\b[^>]*>([\s\S]*?)<\/tg-emoji>/gi, '$1')
+        .replace(/&lt;tg-emoji\b[\s\S]*?&gt;([\s\S]*?)&lt;\/tg-emoji&gt;/gi, '$1')
         .replace(/<\/?tg-emoji\b[^>]*>/gi, '')
+        .replace(/&lt;\/?tg-emoji\b[\s\S]*?&gt;/gi, '')
         .replace(/\s{2,}/g, ' ')
         .trim();
-    const withoutMatched = stripAll(str.replace(match[0], ''));
-    const innerFallback = stripAll(str);
+
+    const tagMatches = Array.from(
+      str.matchAll(
+        /(?:<|&lt;)tg-emoji\b[^>]*\bemoji-id\s*=\s*(?:["']|&quot;|&#39;)?(\d{5,30})(?:["']|&quot;|&#39;)?[^>]*(?:>|&gt;)(?:([\s\S]*?)(?:<\/tg-emoji>|&lt;\/tg-emoji&gt;))?/gi
+      )
+    );
+    const validMatches = tagMatches.filter((m) => /^\d{5,30}$/.test(String(m[1] || '').trim()));
+    const cleanAll = stripAll(str);
+    if (validMatches.length === 0) return { customEmojiId: '', label: cleanAll || fallback };
+
+    const emojiClusterRe =
+      /(?:[#*0-9]\uFE0F?\u20E3|[\u{1F1E6}-\u{1F1FF}]{2}|(?:[\u2600-\u27BF]|\p{Extended_Pictographic})(?:\uFE0F|\uFE0E)?(?:\u200D(?:[\u2600-\u27BF]|\p{Extended_Pictographic})(?:\uFE0F|\uFE0E)?)*)/gu;
+    const totalEmojiClusters = (cleanAll.match(emojiClusterRe) || []).length;
+    const firstMatch = validMatches[0];
+    const firstIdx = typeof firstMatch.index === 'number' ? firstMatch.index : -1;
+    const rawBeforeFirst = firstIdx > 0 ? stripAll(str.slice(0, firstIdx)) : '';
+    const isSingleLeading =
+      validMatches.length === 1 &&
+      rawBeforeFirst.length === 0 &&
+      totalEmojiClusters <= 1;
+
+    let label = cleanAll;
+    if (isSingleLeading) {
+      const withoutFirst = stripAll(str.replace(firstMatch[0], ''));
+      if (withoutFirst) label = withoutFirst;
+    }
+
     return {
-      customEmojiId: match[1].trim(),
-      label: withoutMatched || innerFallback || fallback
+      customEmojiId: String(firstMatch[1]).trim(),
+      label: label || cleanAll || fallback
     };
   };
 

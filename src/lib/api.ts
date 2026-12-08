@@ -1,6 +1,6 @@
 export type TriggerType = 'hashtag' | 'slash' | 'normal';
 export type OpenMode = 'browser' | 'webapp';
-export type BotOperationalMode = 'file_bot';
+export type BotOperationalMode = 'file_bot' | 'post_bot' | 'image_url_bot';
 
 export interface AdminUser {
   id: string;
@@ -97,7 +97,7 @@ export interface MessageTemplate {
   description: string;
   content: string;
   variables: string[];
-  mediaType?: 'none' | 'photo' | 'video';
+  mediaType?: 'none' | 'photo' | 'video' | 'audio' | 'user_photo';
   mediaUrl?: string;
   buttons?: TemplateButton[];
 }
@@ -165,11 +165,43 @@ export interface ForceSubChannel {
   inviteLink: string;
   requestInviteLink?: string;
   enabled?: boolean;
+  autoApprove?: boolean;
   isAutoDetected?: boolean;
   type?: 'channel' | 'supergroup' | 'group';
   username?: string;
   isAdmin?: boolean;
   detectedAt?: string;
+}
+
+export type AIProviderType = 'gemini' | 'openai' | 'openrouter' | 'groq' | 'deepseek' | 'xkiro' | 'custom';
+
+export interface AIProviderClientConfig {
+  id: string;
+  name: string;
+  provider: AIProviderType;
+  model: string;
+  fallbackModels?: string[];
+  apiKey?: string;
+  apiKeyMasked?: string;
+  hasKey?: boolean;
+  baseUrl?: string;
+  enabled: boolean;
+  confirmed: boolean;
+  priority: number;
+  lastError?: string;
+  lastUsedAt?: string;
+  updatedAt?: string;
+}
+
+export interface AIConfigResponse {
+  enabled: boolean;
+  idleTimeoutMinutes: number;
+  systemPrompt: string;
+  providers: AIProviderClientConfig[];
+  sttEndpoint?: string;
+  sttApiKeyMasked?: string;
+  hasSttKey?: boolean;
+  sttModel?: string;
 }
 
 export interface AllowedChatEntry {
@@ -829,7 +861,7 @@ export const api = {
   async updateTemplate(
     key: string,
     content: string,
-    extra?: { mediaType?: 'none' | 'photo' | 'video'; mediaUrl?: string; buttons?: TemplateButton[] }
+    extra?: { mediaType?: 'none' | 'photo' | 'video' | 'audio' | 'user_photo'; mediaUrl?: string; buttons?: TemplateButton[] }
   ): Promise<{ success: boolean; template?: MessageTemplate }> {
     const res = await authFetch(`/api/templates/${key}`, {
       method: 'PUT',
@@ -1114,6 +1146,71 @@ export const api = {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to toggle channel');
+    return data;
+  },
+
+  async toggleChannelAutoApprove(channelId: string, autoApprove?: boolean): Promise<{ success: boolean; channel: ForceSubChannel }> {
+    const res = await authFetch('/api/settings/toggle-channel-auto-approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channelId, autoApprove })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to toggle channel auto approval');
+    return data;
+  },
+
+  async getAIConfig(): Promise<{ success: boolean; config: AIConfigResponse }> {
+    const res = await authFetch('/api/ai-config');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load AI configuration');
+    return data;
+  },
+
+  async updateAIConfig(payload: {
+    enabled?: boolean;
+    idleTimeoutMinutes?: number;
+    systemPrompt?: string;
+    providers?: AIProviderClientConfig[];
+    sttEndpoint?: string;
+    sttApiKey?: string;
+    sttModel?: string;
+    clearSttKey?: boolean;
+  }): Promise<{ success: boolean; config: AIConfigResponse }> {
+    const res = await authFetch('/api/ai-config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to update AI configuration');
+    return data;
+  },
+
+  async testAIProvider(providerId?: string): Promise<{ success: boolean; providerName?: string; modelUsed?: string; reply?: string; error?: string }> {
+    const res = await authFetch('/api/ai-config/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ providerId })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'AI provider test failed');
+    return data;
+  },
+
+  async fetchXkiroModels(options?: { apiKey?: string; providerId?: string }): Promise<{
+    success: boolean;
+    source: 'live' | 'preset';
+    freeModels: string[];
+    models: Array<{ id: string; isFree: boolean; name?: string }>;
+  }> {
+    const res = await authFetch('/api/ai-config/xkiro-models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(options || {})
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to fetch Xkiro models');
     return data;
   },
 
@@ -1468,6 +1565,17 @@ export const api = {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to clone bot');
     return data.bot;
+  },
+
+  async changeBotMode(id: string, botMode: BotOperationalMode): Promise<{ ok: boolean; botId: string; botMode: BotOperationalMode; message: string }> {
+    const res = await authFetch(`/api/bots/${encodeURIComponent(id)}/mode`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ botMode })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to change bot mode');
+    return data;
   },
 
   async deleteClonedBot(id: string): Promise<boolean> {
