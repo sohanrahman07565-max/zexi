@@ -193,10 +193,46 @@ export interface AIProviderClientConfig {
   updatedAt?: string;
 }
 
+export interface AIInstructionRule {
+  id: string;
+  title: string;
+  content: string;
+  enabled: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type AIMemoryCategory =
+  | 'user_join'
+  | 'file_activity'
+  | 'ai_chat'
+  | 'admin_login'
+  | 'admin_action';
+
+export interface AIMemoryEntry {
+  id: string;
+  category: AIMemoryCategory;
+  action: string;
+  summary: string;
+  actorId?: string;
+  actorName?: string;
+  actorUsername?: string;
+  actorRole?: string;
+  targetId?: string;
+  targetName?: string;
+  chatId?: string;
+  itemId?: string;
+  itemName?: string;
+  details?: string;
+  createdAt: string;
+}
+
 export interface AIConfigResponse {
   enabled: boolean;
   idleTimeoutMinutes: number;
+  memoryRetentionDays?: number;
   systemPrompt: string;
+  instructions?: AIInstructionRule[];
   providers: AIProviderClientConfig[];
   sttEndpoint?: string;
   sttApiKeyMasked?: string;
@@ -1170,7 +1206,9 @@ export const api = {
   async updateAIConfig(payload: {
     enabled?: boolean;
     idleTimeoutMinutes?: number;
+    memoryRetentionDays?: number;
     systemPrompt?: string;
+    instructions?: AIInstructionRule[];
     providers?: AIProviderClientConfig[];
     sttEndpoint?: string;
     sttApiKey?: string;
@@ -1184,6 +1222,47 @@ export const api = {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to update AI configuration');
+    return data;
+  },
+
+  async getAIMemory(options?: {
+    category?: AIMemoryCategory | 'all';
+    q?: string;
+    limit?: number;
+  }): Promise<{
+    success: boolean;
+    entries: AIMemoryEntry[];
+    retentionDays: number;
+    totalRetained: number;
+    matchedCount: number;
+  }> {
+    const params = new URLSearchParams();
+    if (options?.category && options.category !== 'all') params.set('category', options.category);
+    if (options?.q) params.set('q', options.q);
+    if (options?.limit) params.set('limit', String(options.limit));
+    const qs = params.toString();
+    const res = await authFetch(`/api/ai-memory${qs ? `?${qs}` : ''}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load AI Memory');
+    return data;
+  },
+
+  async purgeExpiredAIMemory(): Promise<{
+    success: boolean;
+    removed: number;
+    remaining: number;
+    retentionDays: number;
+  }> {
+    const res = await authFetch('/api/ai-memory/purge', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to purge expired AI Memory');
+    return data;
+  },
+
+  async clearAIMemory(): Promise<{ success: boolean; cleared: number }> {
+    const res = await authFetch('/api/ai-memory', { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to clear AI Memory');
     return data;
   },
 
@@ -1337,6 +1416,7 @@ export const api = {
     mediaType: 'text' | 'photo' | 'video' | 'audio' | 'voice';
     mediaUrl?: string;
     pinMessage?: boolean;
+    targetUserIds?: string[] | string;
   }): Promise<{ success: boolean; total: number; sent: number; failed: number; message: string }> {
     const isFormData = payload instanceof FormData;
     const res = await authFetch('/api/broadcast', {

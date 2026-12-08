@@ -4,13 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { GoogleGenAI } from '@google/genai';
-import { AIConfig, AIProviderConfig, ItemRecord } from './storage';
+import { AIConfig, AIMemoryEntry, AIProviderConfig, ItemRecord } from './storage';
 import {
   AIAgentAction,
   AIAgentTurnResult,
   AIConversationTurn,
   AIUserProfile,
-  NORMAL_USER_ADMIN_REFUSAL,
+  buildNonAdminRefusalMessage,
   buildSystemInstruction,
   getActiveConfirmedProviders,
   isExplicitAdminPrivilegeRequest,
@@ -443,14 +443,34 @@ export async function tryDirectNativeAudioTurn(params: {
   items: ItemRecord[];
   audio: PreparedAudioPayload;
   caption?: string;
+  botUsername?: string;
+  botTitle?: string;
+  chatType?: 'private' | 'group';
+  memoryEntries?: AIMemoryEntry[];
+  totalRetainedMemory?: number;
+  memoryRetentionDays?: number;
   deps?: AudioBridgeDeps;
 }): Promise<AIAgentTurnResult | null> {
-  const { aiConfig, user, history, items, audio, caption, deps } = params;
+  const {
+    aiConfig,
+    user,
+    history,
+    items,
+    audio,
+    caption,
+    botUsername,
+    botTitle,
+    chatType,
+    memoryEntries,
+    totalRetainedMemory,
+    memoryRetentionDays,
+    deps
+  } = params;
 
   if (!user.isAdmin && caption && isExplicitAdminPrivilegeRequest(caption)) {
     return {
       ok: true,
-      reply: NORMAL_USER_ADMIN_REFUSAL,
+      reply: buildNonAdminRefusalMessage(caption),
       action: { type: 'none' },
       failoverAttempts: 0
     };
@@ -463,7 +483,14 @@ export async function tryDirectNativeAudioTurn(params: {
   }
 
   const nativeCall = deps?.callNativeAudioGemini || defaultCallNativeAudioGemini;
-  const systemInstruction = buildSystemInstruction(aiConfig, user, items);
+  const systemInstruction = buildSystemInstruction(aiConfig, user, items, {
+    botUsername,
+    botTitle,
+    chatType,
+    memoryEntries,
+    totalRetainedMemory,
+    memoryRetentionDays
+  });
 
   try {
     const rawText = await nativeCall({
@@ -479,7 +506,7 @@ export async function tryDirectNativeAudioTurn(params: {
     if (isAdminAction && !user.isAdmin) {
       return {
         ok: true,
-        reply: NORMAL_USER_ADMIN_REFUSAL,
+        reply: buildNonAdminRefusalMessage(caption),
         action: { type: 'none' },
         providerUsed: `${topProvider.name} (native-audio)`,
         failoverAttempts: 1
@@ -487,7 +514,7 @@ export async function tryDirectNativeAudioTurn(params: {
     }
     return {
       ok: true,
-      reply: parsed.reply || `Hello ${user.name}, how can I assist you?`,
+      reply: parsed.reply || 'How can I assist you?',
       action: parsed.action,
       providerUsed: `${topProvider.name} (native-audio)`,
       failoverAttempts: 1

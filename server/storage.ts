@@ -212,10 +212,46 @@ export interface AIProviderConfig {
   updatedAt?: string;
 }
 
+export interface AIInstructionRule {
+  id: string;
+  title: string;
+  content: string;
+  enabled: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type AIMemoryCategory =
+  | 'user_join'
+  | 'file_activity'
+  | 'ai_chat'
+  | 'admin_login'
+  | 'admin_action';
+
+export interface AIMemoryEntry {
+  id: string;
+  category: AIMemoryCategory;
+  action: string;
+  summary: string;
+  actorId?: string;
+  actorName?: string;
+  actorUsername?: string;
+  actorRole?: string;
+  targetId?: string;
+  targetName?: string;
+  chatId?: string;
+  itemId?: string;
+  itemName?: string;
+  details?: string;
+  createdAt: string;
+}
+
 export interface AIConfig {
   enabled: boolean;
   idleTimeoutMinutes: number;
+  memoryRetentionDays?: number;
   systemPrompt: string;
+  instructions?: AIInstructionRule[];
   providers: AIProviderConfig[];
   sttEndpoint?: string;
   sttApiKey?: string;
@@ -576,6 +612,7 @@ export interface AppDatabase {
   keyPools?: KeyPoolRecord[];
   guestAccounts?: FreeFireGuestAccountRecord[];
   hourlyDeliveries?: Record<string, number>;
+  aiMemory?: AIMemoryEntry[];
   uploadedFilesIndex?: Record<string, {
     id: string;
     fileName: string;
@@ -836,7 +873,9 @@ export const DEFAULT_SETTINGS: BotSettings = {
   aiConfig: {
     enabled: true,
     idleTimeoutMinutes: 3,
+    memoryRetentionDays: 7,
     systemPrompt: '',
+    instructions: [],
     providers: []
   },
   botStopped: false
@@ -937,6 +976,7 @@ export class SharedStorageService {
       keyPools: [],
       guestAccounts: [],
       hourlyDeliveries: {},
+      aiMemory: [],
       design: { ...DEFAULT_DESIGN },
       settings: { ...DEFAULT_SETTINGS },
       backupServer: { ...DEFAULT_BACKUP_SERVER_CONFIG }
@@ -1435,6 +1475,9 @@ export class SharedStorageService {
         }
         return merged;
       })(),
+      aiMemory: Array.isArray(loadedData.aiMemory)
+        ? loadedData.aiMemory.filter((e: any) => e && typeof e === 'object' && typeof e.summary === 'string' && typeof e.createdAt === 'string')
+        : (Array.isArray(this.db.aiMemory) ? this.db.aiMemory : []),
       design: { ...DEFAULT_DESIGN, ...(loadedData.design || {}) },
       settings: {
         ...DEFAULT_SETTINGS,
@@ -1481,7 +1524,9 @@ export class SharedStorageService {
           ? {
               enabled: loadedData.settings.aiConfig.enabled !== false,
               idleTimeoutMinutes: Math.max(1, Math.min(120, Math.round(Number(loadedData.settings.aiConfig.idleTimeoutMinutes) || 3))),
+              memoryRetentionDays: Math.max(1, Math.min(3650, Math.round(Number(loadedData.settings.aiConfig.memoryRetentionDays) || 7))),
               systemPrompt: String(loadedData.settings.aiConfig.systemPrompt || ''),
+              instructions: Array.isArray(loadedData.settings.aiConfig.instructions) ? loadedData.settings.aiConfig.instructions : [],
               providers: Array.isArray(loadedData.settings.aiConfig.providers) ? loadedData.settings.aiConfig.providers : [],
               ...(loadedData.settings.aiConfig.sttEndpoint ? { sttEndpoint: String(loadedData.settings.aiConfig.sttEndpoint).trim() } : {}),
               ...(loadedData.settings.aiConfig.sttApiKey ? { sttApiKey: String(loadedData.settings.aiConfig.sttApiKey).trim() } : {}),
@@ -1490,7 +1535,9 @@ export class SharedStorageService {
           : {
               enabled: true,
               idleTimeoutMinutes: 3,
+              memoryRetentionDays: 7,
               systemPrompt: '',
+              instructions: [],
               providers: []
             }
       },
@@ -1499,6 +1546,7 @@ export class SharedStorageService {
         ...(loadedData.backupServer || {})
       }
     };
+    this.pruneExpiredAIMemory();
   }
 
   // Blazing-fast In-Memory load with deduplicated cloud bootstrap
@@ -2668,6 +2716,22 @@ export class SharedStorageService {
         isAdmin: isAdmin
       };
       this.db.botUsers[userId] = record;
+      if (!Array.isArray(this.db.aiMemory)) {
+        this.db.aiMemory = [];
+      }
+      const displayLabel = [cleanFirstName, cleanLastName].filter(Boolean).join(' ').trim() || cleanUsername || `User ${userId}`;
+      this.db.aiMemory.unshift({
+        id: `mem_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        category: 'user_join',
+        action: 'new_bot_user',
+        summary: `New bot user joined/started: ${displayLabel}${cleanUsername ? ` (${cleanUsername})` : ''} [${userId}]`,
+        actorId: userId,
+        ...(cleanFirstName || cleanLastName ? { actorName: [cleanFirstName, cleanLastName].filter(Boolean).join(' ').trim() } : {}),
+        ...(cleanUsername ? { actorUsername: cleanUsername.replace(/^@+/, '') } : {}),
+        actorRole: isAdmin ? 'admin' : 'user',
+        createdAt: now
+      });
+      this.pruneExpiredAIMemory();
       console.info(`[Storage] Registered new human bot user: ${userId} (${record.username || record.firstName || 'User'})`);
     }
 
@@ -3148,7 +3212,23 @@ export class SharedStorageService {
         ? {
             enabled: settings.aiConfig.enabled !== false,
             idleTimeoutMinutes: Math.max(1, Math.min(120, Math.round(Number(settings.aiConfig.idleTimeoutMinutes) || 3))),
+            memoryRetentionDays: Math.max(
+              1,
+              Math.min(
+                3650,
+                Math.round(
+                  Number(
+                    settings.aiConfig.memoryRetentionDays ??
+                      this.db.settings.aiConfig?.memoryRetentionDays ??
+                      7
+                  ) || 7
+                )
+              )
+            ),
             systemPrompt: String(settings.aiConfig.systemPrompt || ''),
+            instructions: Array.isArray(settings.aiConfig.instructions)
+              ? settings.aiConfig.instructions
+              : (Array.isArray(this.db.settings.aiConfig?.instructions) ? this.db.settings.aiConfig.instructions : []),
             providers: Array.isArray(settings.aiConfig.providers) ? settings.aiConfig.providers : [],
             ...(settings.aiConfig.sttEndpoint ? { sttEndpoint: String(settings.aiConfig.sttEndpoint).trim() } : {}),
             ...(settings.aiConfig.sttApiKey ? { sttApiKey: String(settings.aiConfig.sttApiKey).trim() } : {}),
@@ -3157,12 +3237,299 @@ export class SharedStorageService {
         : (this.db.settings.aiConfig || {
             enabled: true,
             idleTimeoutMinutes: 3,
+            memoryRetentionDays: 7,
             systemPrompt: '',
+            instructions: [],
             providers: []
           })
     };
+    this.pruneExpiredAIMemory();
     await this.persist(true);
     return this.db.settings;
+  }
+
+  // =========================================================================
+  // PERSISTENT AI MEMORY (PROVIDER-INDEPENDENT ACTIVITY LOGGING IN DATA_DIR)
+  // =========================================================================
+
+  private sanitizeAIMemoryText(raw: any, maxLen: number = 420): string {
+    const str = String(raw ?? '')
+      .replace(/\r\n/g, ' ')
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!str) return '';
+    // Redact accidental bot tokens, API keys, bearer secrets
+    const redacted = str
+      .replace(/\b\d{8,12}:[A-Za-z0-9_-]{25,}\b/g, '[REDACTED_BOT_TOKEN]')
+      .replace(/\b(?:sk-|gsk_|AIza|xkiro[-_]|ghp_)[A-Za-z0-9._-]{12,}\b/gi, '[REDACTED_KEY]')
+      .replace(/\bBearer\s+[A-Za-z0-9._-]{16,}\b/gi, 'Bearer [REDACTED]');
+    return redacted.slice(0, maxLen);
+  }
+
+  public getAIMemoryRetentionDays(): number {
+    const raw = Number(this.db.settings?.aiConfig?.memoryRetentionDays ?? 7);
+    if (!Number.isFinite(raw) || raw < 1) return 7;
+    return Math.max(1, Math.min(3650, Math.round(raw)));
+  }
+
+  public pruneExpiredAIMemory(retentionDaysOverride?: number): number {
+    if (!Array.isArray(this.db.aiMemory)) {
+      this.db.aiMemory = [];
+      return 0;
+    }
+    const days = Number.isFinite(Number(retentionDaysOverride)) && Number(retentionDaysOverride) >= 1
+      ? Math.max(1, Math.min(3650, Math.round(Number(retentionDaysOverride))))
+      : this.getAIMemoryRetentionDays();
+    const cutoffMs = Date.now() - days * 24 * 60 * 60 * 1000;
+    const before = this.db.aiMemory.length;
+
+    const valid = this.db.aiMemory.filter((entry) => {
+      if (!entry || typeof entry !== 'object' || !entry.createdAt) return false;
+      const ts = new Date(entry.createdAt).getTime();
+      if (!Number.isFinite(ts)) return false;
+      return ts >= cutoffMs;
+    });
+
+    valid.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    const capped = valid.slice(0, 2500);
+    this.db.aiMemory = capped;
+    return Math.max(0, before - capped.length);
+  }
+
+  public async addAIMemoryEntry(
+    input: Omit<AIMemoryEntry, 'id' | 'createdAt'> & { createdAt?: string }
+  ): Promise<AIMemoryEntry | null> {
+    try {
+      await this.loadLatest(false);
+      if (!Array.isArray(this.db.aiMemory)) {
+        this.db.aiMemory = [];
+      }
+
+      const summary = this.sanitizeAIMemoryText(input.summary, 420);
+      if (!summary) return null;
+
+      const createdAt =
+        typeof input.createdAt === 'string' && Number.isFinite(new Date(input.createdAt).getTime())
+          ? new Date(input.createdAt).toISOString()
+          : new Date().toISOString();
+
+      const entry: AIMemoryEntry = {
+        id: `mem_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        category: input.category,
+        action: this.sanitizeAIMemoryText(input.action || input.category, 64) || input.category,
+        summary,
+        ...(input.actorId ? { actorId: String(input.actorId).trim().slice(0, 80) } : {}),
+        ...(input.actorName ? { actorName: this.sanitizeAIMemoryText(input.actorName, 100) } : {}),
+        ...(input.actorUsername ? { actorUsername: this.sanitizeAIMemoryText(input.actorUsername, 80).replace(/^@+/, '') } : {}),
+        ...(input.actorRole ? { actorRole: this.sanitizeAIMemoryText(input.actorRole, 32) } : {}),
+        ...(input.targetId ? { targetId: String(input.targetId).trim().slice(0, 80) } : {}),
+        ...(input.targetName ? { targetName: this.sanitizeAIMemoryText(input.targetName, 100) } : {}),
+        ...(input.chatId ? { chatId: String(input.chatId).trim().slice(0, 80) } : {}),
+        ...(input.itemId ? { itemId: String(input.itemId).trim().slice(0, 80) } : {}),
+        ...(input.itemName ? { itemName: this.sanitizeAIMemoryText(input.itemName, 140) } : {}),
+        ...(input.details ? { details: this.sanitizeAIMemoryText(input.details, 420) } : {}),
+        createdAt
+      };
+
+      this.db.aiMemory.unshift(entry);
+      this.pruneExpiredAIMemory();
+      await this.persist().catch(() => {});
+      return entry;
+    } catch {
+      return null;
+    }
+  }
+
+  public async getAIMemoryEntries(options?: {
+    category?: AIMemoryCategory | 'all';
+    query?: string;
+    userId?: string;
+    isAdmin?: boolean;
+    limit?: number;
+  }): Promise<{
+    entries: AIMemoryEntry[];
+    retentionDays: number;
+    totalRetained: number;
+    matchedCount: number;
+  }> {
+    await this.loadLatest(false);
+    const removed = this.pruneExpiredAIMemory();
+    if (removed > 0) {
+      await this.persist().catch(() => {});
+    }
+
+    const retentionDays = this.getAIMemoryRetentionDays();
+    const allRetained = Array.isArray(this.db.aiMemory) ? this.db.aiMemory : [];
+
+    // Strict RBAC scope if explicitly called for non-admin user
+    let scoped = allRetained;
+    if (options?.isAdmin === false) {
+      const uid = String(options.userId || '').trim();
+      scoped = allRetained.filter(
+        (e) =>
+          e.category !== 'admin_login' &&
+          e.category !== 'admin_action' &&
+          Boolean(uid) &&
+          (e.actorId === uid || e.targetId === uid)
+      );
+    }
+
+    const totalRetained = scoped.length;
+    if (options?.category && options.category !== 'all') {
+      scoped = scoped.filter((e) => e.category === options.category);
+    }
+
+    const cleanQuery = String(options?.query || '').trim().toLowerCase();
+    if (cleanQuery) {
+      const tokens = cleanQuery.split(/\s+/).filter(Boolean);
+      scoped = scoped.filter((e) => {
+        const haystack = [
+          e.action,
+          e.summary,
+          e.actorId,
+          e.actorName,
+          e.actorUsername,
+          e.targetId,
+          e.targetName,
+          e.itemId,
+          e.itemName,
+          e.chatId,
+          e.details
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return tokens.every((tok) => haystack.includes(tok));
+      });
+    }
+
+    const limit = Math.max(1, Math.min(500, Math.round(Number(options?.limit) || 100)));
+    return {
+      entries: scoped.slice(0, limit),
+      retentionDays,
+      totalRetained,
+      matchedCount: scoped.length
+    };
+  }
+
+  public async getAIMemoryContextForAgent(params: {
+    userId: string;
+    isAdmin: boolean;
+    userMessage?: string;
+    maxEntries?: number;
+  }): Promise<{
+    entries: AIMemoryEntry[];
+    retentionDays: number;
+    totalRetained: number;
+  }> {
+    await this.loadLatest(false);
+    const removed = this.pruneExpiredAIMemory();
+    if (removed > 0) {
+      await this.persist().catch(() => {});
+    }
+
+    const retentionDays = this.getAIMemoryRetentionDays();
+    const allRetained = Array.isArray(this.db.aiMemory) ? this.db.aiMemory : [];
+    const uid = String(params.userId || '').trim();
+
+    const visiblePool = params.isAdmin
+      ? allRetained
+      : allRetained.filter(
+          (e) =>
+            e.category !== 'admin_login' &&
+            e.category !== 'admin_action' &&
+            Boolean(uid) &&
+            (e.actorId === uid || e.targetId === uid)
+        );
+
+    const maxEntries = Math.max(1, Math.min(60, Math.round(Number(params.maxEntries) || 28)));
+    const q = String(params.userMessage || '').toLowerCase();
+    const keywords = Array.from(
+      new Set(
+        q
+          .replace(/[^\p{L}\p{N}_@\s-]+/gu, ' ')
+          .split(/\s+/)
+          .map((w) => w.replace(/^@+/, '').trim())
+          .filter((w) => w.length >= 2)
+      )
+    ).slice(0, 12);
+
+    const pickedMap = new Map<string, AIMemoryEntry>();
+
+    // Prioritize entries matching query keywords
+    if (keywords.length > 0) {
+      const scored: Array<{ entry: AIMemoryEntry; score: number }> = [];
+      for (const e of visiblePool) {
+        const hay = [
+          e.category,
+          e.action,
+          e.summary,
+          e.actorId,
+          e.actorName,
+          e.actorUsername,
+          e.targetId,
+          e.targetName,
+          e.itemName,
+          e.details
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        let score = 0;
+        for (const kw of keywords) {
+          if (hay.includes(kw)) score += 1;
+        }
+        if (score > 0) {
+          scored.push({ entry: e, score });
+        }
+      }
+      scored.sort((a, b) => b.score - a.score || new Date(b.entry.createdAt).getTime() - new Date(a.entry.createdAt).getTime());
+      for (const s of scored.slice(0, Math.ceil(maxEntries / 2))) {
+        pickedMap.set(s.entry.id, s.entry);
+      }
+    }
+
+    // Fill remainder with newest retained events across categories
+    for (const e of visiblePool) {
+      if (pickedMap.size >= maxEntries) break;
+      if (!pickedMap.has(e.id)) {
+        pickedMap.set(e.id, e);
+      }
+    }
+
+    const entries = Array.from(pickedMap.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    return {
+      entries,
+      retentionDays,
+      totalRetained: visiblePool.length
+    };
+  }
+
+  public async purgeExpiredAIMemoryNow(): Promise<{
+    removed: number;
+    remaining: number;
+    retentionDays: number;
+  }> {
+    await this.loadLatest(false);
+    const removed = this.pruneExpiredAIMemory();
+    const remaining = Array.isArray(this.db.aiMemory) ? this.db.aiMemory.length : 0;
+    const retentionDays = this.getAIMemoryRetentionDays();
+    if (removed > 0) {
+      await this.persist().catch(() => {});
+    }
+    return { removed, remaining, retentionDays };
+  }
+
+  public async clearAIMemory(): Promise<number> {
+    await this.loadLatest(false);
+    const count = Array.isArray(this.db.aiMemory) ? this.db.aiMemory.length : 0;
+    this.db.aiMemory = [];
+    await this.persist(true);
+    return count;
   }
 
   // --- Chat Whitelist / Ignore Guard ---
@@ -4749,6 +5116,10 @@ export class SharedStorageService {
     if (Array.isArray(snapshot.reports)) this.db.reports = snapshot.reports;
     if (Array.isArray(snapshot.fraudRules)) this.db.fraudRules = snapshot.fraudRules;
     if (Array.isArray(snapshot.detectedChannels)) this.db.detectedChannels = snapshot.detectedChannels;
+    if (Array.isArray(snapshot.aiMemory)) {
+      this.db.aiMemory = snapshot.aiMemory;
+      this.pruneExpiredAIMemory();
+    }
 
     let fileCount = 0;
     if (snapshot.uploadedFilesIndex && typeof snapshot.uploadedFilesIndex === 'object') {

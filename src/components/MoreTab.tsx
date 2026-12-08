@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { 
-  AdminUser, MessageTemplate, BotSettings, ModerationDurationPreset, UserReportRecord, FraudKeywordRule, JoinRequestRecord, AllowedChatEntry, KeyPoolRecord, KeyPoolMode, KeyGeneratorCharType, GuestAccountRecord, InlineButtonConfig, InlineButtonActionType, InlineButtonStyle, InlineButtonPlacement, AIProviderType, AIProviderClientConfig, AIConfigResponse, api 
+  AdminUser, MessageTemplate, BotSettings, ModerationDurationPreset, UserReportRecord, FraudKeywordRule, JoinRequestRecord, AllowedChatEntry, KeyPoolRecord, KeyPoolMode, KeyGeneratorCharType, GuestAccountRecord, InlineButtonConfig, InlineButtonActionType, InlineButtonStyle, InlineButtonPlacement, AIProviderType, AIProviderClientConfig, AIConfigResponse, AIInstructionRule, AIMemoryCategory, AIMemoryEntry, BotUserRecord, api 
 } from '../lib/api';
 import { toast } from '../lib/toast';
 import { 
@@ -10,7 +10,7 @@ import {
   Megaphone, Image as ImageIcon, Video as VideoIcon, Music, Mic, Pin, Paperclip, Loader2, Radio,
   Flag, Ban, CheckCircle, ShieldAlert, ExternalLink, ShieldCheck,
   Copy, Upload, Bot, VolumeX, Play, Square, RotateCcw, Key, Link2, UserPlus,
-  MousePointerClick, Lock, Search, ArrowUp, ArrowDown, Cpu
+  MousePointerClick, Lock, Search, ArrowUp, ArrowDown, Cpu, Database
 } from 'lucide-react';
 import { EmojiStore } from './EmojiStore';
 
@@ -71,6 +71,9 @@ export const MoreTab: React.FC<MoreTabProps> = ({
 
   // Broadcast state
   const [broadcastUsersCount, setBroadcastUsersCount] = useState<number>(0);
+  const [broadcastUsersList, setBroadcastUsersList] = useState<BotUserRecord[]>([]);
+  const [broadcastTargetMode, setBroadcastTargetMode] = useState<'all' | 'specific'>('all');
+  const [broadcastTargetInput, setBroadcastTargetInput] = useState<string>('');
   const [broadcastMediaType, setBroadcastMediaType] = useState<'text' | 'photo' | 'video' | 'audio' | 'voice'>('text');
   const [broadcastMessage, setBroadcastMessage] = useState<string>('');
   const [broadcastMediaSource, setBroadcastMediaSource] = useState<'upload' | 'url'>('upload');
@@ -160,18 +163,32 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   const guestFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // AI Management state
-  const [aiSubTab, setAiSubTab] = useState<'providers' | 'prompt'>('providers');
+  const [aiSubTab, setAiSubTab] = useState<'providers' | 'prompt' | 'memory'>('providers');
   const [aiConfigState, setAiConfigState] = useState<AIConfigResponse>({
     enabled: true,
     idleTimeoutMinutes: 3,
+    memoryRetentionDays: 7,
     systemPrompt: '',
+    instructions: [],
     providers: []
   });
   const [aiConfigLoading, setAiConfigLoading] = useState<boolean>(false);
   const [aiSaving, setAiSaving] = useState<boolean>(false);
   const [aiTestingId, setAiTestingId] = useState<string | null>(null);
   const [aiPromptDraft, setAiPromptDraft] = useState<string>('');
+  const [aiInstructions, setAiInstructions] = useState<AIInstructionRule[]>([]);
+  const [newRuleTitle, setNewRuleTitle] = useState<string>('');
+  const [newRuleContent, setNewRuleContent] = useState<string>('');
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  const [editRuleTitle, setEditRuleTitle] = useState<string>('');
+  const [editRuleContent, setEditRuleContent] = useState<string>('');
   const [aiIdleMinutesInput, setAiIdleMinutesInput] = useState<number>(3);
+  const [aiMemoryDaysInput, setAiMemoryDaysInput] = useState<number>(7);
+  const [aiMemoryEntries, setAiMemoryEntries] = useState<AIMemoryEntry[]>([]);
+  const [aiMemoryTotalRetained, setAiMemoryTotalRetained] = useState<number>(0);
+  const [aiMemoryLoading, setAiMemoryLoading] = useState<boolean>(false);
+  const [aiMemoryCategory, setAiMemoryCategory] = useState<AIMemoryCategory | 'all'>('all');
+  const [aiMemorySearch, setAiMemorySearch] = useState<string>('');
   const [showAIProviderForm, setShowAIProviderForm] = useState<boolean>(false);
   const [editingAIProviderId, setEditingAIProviderId] = useState<string | null>(null);
   const [aiFormName, setAiFormName] = useState<string>('');
@@ -697,10 +714,14 @@ export const MoreTab: React.FC<MoreTabProps> = ({
       loadInlineButtons();
     } else if (subView === 'ai_management' || subView === 'menu') {
       loadAIConfig();
+      if (subView === 'ai_management') {
+        loadAIMemory();
+      }
     }
-    // Refresh user count for broadcast
+    // Refresh user count & list for broadcast
     api.getUsers().then(users => {
-      setBroadcastUsersCount(users.length);
+      setBroadcastUsersCount(users.filter(u => !u.isBanned).length || users.length);
+      setBroadcastUsersList(users);
     }).catch(() => {});
   }, [subView]);
 
@@ -721,6 +742,29 @@ export const MoreTab: React.FC<MoreTabProps> = ({
     'qwen/qwen3.7-flash:free'
   ];
 
+  const loadAIMemory = async (
+    categoryOverride?: AIMemoryCategory | 'all',
+    queryOverride?: string
+  ) => {
+    setAiMemoryLoading(true);
+    try {
+      const cat = categoryOverride !== undefined ? categoryOverride : aiMemoryCategory;
+      const q = queryOverride !== undefined ? queryOverride : aiMemorySearch;
+      const res = await api.getAIMemory({ category: cat, q: q.trim(), limit: 150 });
+      setAiMemoryEntries(Array.isArray(res?.entries) ? res.entries : []);
+      setAiMemoryTotalRetained(Number(res?.totalRetained) || 0);
+      if (Number.isFinite(Number(res?.retentionDays))) {
+        setAiMemoryDaysInput(Math.max(1, Math.min(3650, Number(res.retentionDays))));
+      }
+    } catch (err: any) {
+      if (subView === 'ai_management') {
+        toast.error(err?.message || 'Failed to load AI Memory');
+      }
+    } finally {
+      setAiMemoryLoading(false);
+    }
+  };
+
   const loadAIConfig = async () => {
     setAiConfigLoading(true);
     try {
@@ -728,7 +772,9 @@ export const MoreTab: React.FC<MoreTabProps> = ({
       if (res?.config) {
         setAiConfigState(res.config);
         setAiPromptDraft(res.config.systemPrompt || '');
+        setAiInstructions(Array.isArray(res.config.instructions) ? res.config.instructions : []);
         setAiIdleMinutesInput(Math.max(1, Math.min(120, Number(res.config.idleTimeoutMinutes) || 3)));
+        setAiMemoryDaysInput(Math.max(1, Math.min(3650, Number(res.config.memoryRetentionDays) || 7)));
         setAiSttEndpointDraft(res.config.sttEndpoint || '');
         setAiSttModelDraft(res.config.sttModel || 'whisper-1');
         setAiSttKeyDraft('');
@@ -755,7 +801,12 @@ export const MoreTab: React.FC<MoreTabProps> = ({
           next.idleTimeoutMinutes !== undefined
             ? Math.max(1, Math.min(120, Math.round(Number(next.idleTimeoutMinutes) || 3)))
             : aiConfigState.idleTimeoutMinutes,
+        memoryRetentionDays:
+          next.memoryRetentionDays !== undefined
+            ? Math.max(1, Math.min(3650, Math.round(Number(next.memoryRetentionDays) || 7)))
+            : (aiConfigState.memoryRetentionDays ?? 7),
         systemPrompt: next.systemPrompt !== undefined ? next.systemPrompt : aiConfigState.systemPrompt,
+        instructions: next.instructions !== undefined ? next.instructions : (aiConfigState.instructions || []),
         providers: next.providers !== undefined ? next.providers : aiConfigState.providers,
         ...(next.sttEndpoint !== undefined ? { sttEndpoint: next.sttEndpoint } : {}),
         ...(next.sttApiKey !== undefined ? { sttApiKey: next.sttApiKey } : {}),
@@ -766,10 +817,15 @@ export const MoreTab: React.FC<MoreTabProps> = ({
       if (res?.config) {
         setAiConfigState(res.config);
         setAiPromptDraft(res.config.systemPrompt || '');
+        setAiInstructions(Array.isArray(res.config.instructions) ? res.config.instructions : []);
         setAiIdleMinutesInput(Math.max(1, Math.min(120, Number(res.config.idleTimeoutMinutes) || 3)));
+        setAiMemoryDaysInput(Math.max(1, Math.min(3650, Number(res.config.memoryRetentionDays) || 7)));
         setAiSttEndpointDraft(res.config.sttEndpoint || '');
         setAiSttModelDraft(res.config.sttModel || 'whisper-1');
         setAiSttKeyDraft('');
+        if (next.memoryRetentionDays !== undefined) {
+          loadAIMemory();
+        }
         if (successMsg) {
           toast.success(successMsg);
           setAiActionFeedback({ type: 'success', text: successMsg });
@@ -2849,21 +2905,43 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   };
 
   // Broadcast Handlers
+  const parseBroadcastTargetTokens = (raw: string): string[] => {
+    return Array.from(
+      new Set(
+        raw
+          .split(/[\s,;]+/)
+          .map((t) => t.trim())
+          .filter(Boolean)
+      )
+    );
+  };
+
+  const handleToggleQuickPickUser = (uid: string) => {
+    const existing = parseBroadcastTargetTokens(broadcastTargetInput);
+    const has = existing.includes(uid);
+    const next = has ? existing.filter((x) => x !== uid) : [...existing, uid];
+    setBroadcastTargetInput(next.join(', '));
+  };
+
   const handleSendBroadcast = async () => {
     if (broadcastMediaType === 'text' && !broadcastMessage.trim()) {
-      alert('Please enter a notification message to broadcast.');
+      toast.error('Please enter a notification message to broadcast.');
       return;
     }
     if (broadcastMediaType !== 'text' && broadcastMediaSource === 'upload' && !broadcastFile) {
-      alert('Please select a media file to upload from your device.');
+      toast.error('Please select a media file to upload from your device.');
       return;
     }
     if (broadcastMediaType !== 'text' && broadcastMediaSource === 'url' && !broadcastMediaUrl.trim()) {
-      alert('Please enter a media URL or Telegram file_id.');
+      toast.error('Please enter a media URL or Telegram file_id.');
       return;
     }
 
-    if (!confirm(`Are you sure you want to send this broadcast to all ${broadcastUsersCount || 'registered'} users now?`)) {
+    const parsedTargets = broadcastTargetMode === 'specific'
+      ? parseBroadcastTargetTokens(broadcastTargetInput)
+      : [];
+    if (broadcastTargetMode === 'specific' && parsedTargets.length === 0) {
+      toast.error('Enter at least one Telegram User ID or @username for targeted broadcast.');
       return;
     }
 
@@ -2878,13 +2956,17 @@ export const MoreTab: React.FC<MoreTabProps> = ({
         formData.append('mediaType', broadcastMediaType);
         if (broadcastMessage.trim()) formData.append('message', broadcastMessage.trim());
         if (broadcastPin) formData.append('pinMessage', 'true');
+        if (parsedTargets.length > 0) {
+          formData.append('targetUserIds', JSON.stringify(parsedTargets));
+        }
         res = await api.sendBroadcast(formData);
       } else {
         res = await api.sendBroadcast({
           mediaType: broadcastMediaType,
           message: broadcastMessage.trim() || undefined,
           mediaUrl: (broadcastMediaType !== 'text' && broadcastMediaSource === 'url') ? broadcastMediaUrl.trim() : undefined,
-          pinMessage: broadcastPin
+          pinMessage: broadcastPin,
+          ...(parsedTargets.length > 0 ? { targetUserIds: parsedTargets } : {})
         });
       }
 
@@ -6283,6 +6365,91 @@ export const MoreTab: React.FC<MoreTabProps> = ({
             </div>
           </div>
 
+          {/* Audience Target Selector */}
+          <div className="p-3.5 rounded-2xl bg-zinc-900/80 border border-zinc-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-red-400" />
+                <span>Broadcast Audience</span>
+              </span>
+              <div className="flex bg-zinc-950 p-0.5 rounded-lg border border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => setBroadcastTargetMode('all')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                    broadcastTargetMode === 'all'
+                      ? 'bg-red-500/20 text-red-300 border border-red-500/30'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  All Users ({broadcastUsersCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBroadcastTargetMode('specific')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                    broadcastTargetMode === 'specific'
+                      ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Specific User(s)
+                </button>
+              </div>
+            </div>
+
+            {broadcastTargetMode === 'specific' && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-zinc-400">
+                    Enter Telegram User IDs or @usernames (comma, space, or newline separated)
+                  </span>
+                  {broadcastTargetInput.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setBroadcastTargetInput('')}
+                      className="text-[10px] text-rose-400 hover:text-rose-300 font-semibold cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  rows={2}
+                  value={broadcastTargetInput}
+                  onChange={(e) => setBroadcastTargetInput(e.target.value)}
+                  placeholder="e.g. 123456789, 987654321, @username"
+                  className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-sky-500 placeholder:text-zinc-600"
+                />
+                {broadcastUsersList.length > 0 && (
+                  <div className="space-y-1">
+                    <span className="text-[10px] text-zinc-500 font-semibold">Quick Pick Users:</span>
+                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                      {broadcastUsersList.filter((u) => !u.isBanned).slice(0, 20).map((u) => {
+                        const selected = parseBroadcastTargetTokens(broadcastTargetInput).includes(u.id);
+                        const label = [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || u.username || u.id;
+                        return (
+                          <button
+                            key={u.id}
+                            type="button"
+                            onClick={() => handleToggleQuickPickUser(u.id)}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-medium border transition-colors cursor-pointer ${
+                              selected
+                                ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                                : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            {label} ({u.id})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* 1. Media Type Selector */}
           <div>
             <label className="block text-xs font-semibold text-zinc-300 mb-1.5">
@@ -6629,12 +6796,12 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 <span>{broadcastResult.text}</span>
               </div>
               {broadcastResult.details && (
-                <div className="text-[11px] text-zinc-300 font-mono pt-1 border-t border-emerald-500/20 flex flex-wrap items-center gap-x-4 gap-y-1">
+                <div className="text-[11px] text-zinc-300 font-mono pt-1.5 border-t border-white/10 flex flex-wrap items-center gap-x-4 gap-y-1">
                   <span>Total: <b>{broadcastResult.details.total}</b></span>
-                  <span className="text-emerald-400">Delivered: <b>{broadcastResult.details.sent}</b></span>
-                  {broadcastResult.details.failed > 0 && (
-                    <span className="text-rose-400">Failed / Blocked: <b>{broadcastResult.details.failed}</b></span>
-                  )}
+                  <span className="text-emerald-400">Successful: <b>{broadcastResult.details.sent}</b></span>
+                  <span className={broadcastResult.details.failed > 0 ? 'text-rose-400' : 'text-zinc-400'}>
+                    Failed: <b>{broadcastResult.details.failed}</b>
+                  </span>
                 </div>
               )}
             </div>
@@ -6670,12 +6837,20 @@ export const MoreTab: React.FC<MoreTabProps> = ({
               {broadcastSending ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Broadcasting to {broadcastUsersCount} users...</span>
+                  <span>
+                    {broadcastTargetMode === 'specific'
+                      ? `Sending to ${parseBroadcastTargetTokens(broadcastTargetInput).length} targeted user(s)...`
+                      : `Broadcasting to ${broadcastUsersCount} users...`}
+                  </span>
                 </>
               ) : (
                 <>
                   <Megaphone className="w-4 h-4" />
-                  <span>Broadcast to All Users ({broadcastUsersCount})</span>
+                  <span>
+                    {broadcastTargetMode === 'specific'
+                      ? `Send to ${parseBroadcastTargetTokens(broadcastTargetInput).length} Targeted User(s)`
+                      : `Broadcast to All Users (${broadcastUsersCount})`}
+                  </span>
                 </>
               )}
             </button>
@@ -9194,18 +9369,21 @@ export const MoreTab: React.FC<MoreTabProps> = ({
 
           <button
             type="button"
-            onClick={() => loadAIConfig()}
-            disabled={aiConfigLoading}
+            onClick={() => {
+              loadAIConfig();
+              loadAIMemory();
+            }}
+            disabled={aiConfigLoading || aiMemoryLoading}
             className="glass tap px-3 py-1.5 rounded-xl text-xs font-semibold text-white/80 hover:text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${aiConfigLoading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${aiConfigLoading || aiMemoryLoading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
         </div>
 
         {/* Sub-Tabs + Master Switch */}
         <div className="glass rounded-2xl p-3 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-zinc-950/80 border border-white/10 w-fit">
+          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-zinc-950/80 border border-white/10 w-fit flex-wrap">
             <button
               type="button"
               onClick={() => setAiSubTab('providers')}
@@ -9229,6 +9407,21 @@ export const MoreTab: React.FC<MoreTabProps> = ({
             >
               <Bot className="w-3.5 h-3.5" />
               <span>AI Instruction / AI Prompt</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAiSubTab('memory');
+                loadAIMemory();
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                aiSubTab === 'memory'
+                  ? 'bg-violet-500 text-white'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Database className="w-3.5 h-3.5" />
+              <span>AI Memory ({aiMemoryTotalRetained})</span>
             </button>
           </div>
 
@@ -9332,6 +9525,97 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                     Save
                   </button>
                 </div>
+              </div>
+            </div>
+
+            {/* AI Memory Time Card (DATA_DIR Persistent Retention) */}
+            <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-xl bg-emerald-500/15 border border-emerald-400/25 shrink-0">
+                    <Database className="w-4 h-4 text-emerald-300" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-white flex items-center gap-2 flex-wrap">
+                      <span>AI Memory Time</span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
+                        {aiMemoryTotalRetained} retained · {aiConfigState.memoryRetentionDays || 7}d active
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-zinc-400">
+                      Persists joins, file deliveries, /ai chats, admin logins &amp; actions in DATA_DIR across model switches and restarts. Older records auto-purge.
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    aria-label="Decrease AI Memory Time"
+                    onClick={() => setAiMemoryDaysInput((prev) => Math.max(1, prev - 1))}
+                    className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <input
+                    type="number"
+                    min={1}
+                    max={3650}
+                    value={aiMemoryDaysInput}
+                    onChange={(e) =>
+                      setAiMemoryDaysInput(Math.max(1, Math.min(3650, Number(e.target.value) || 1)))
+                    }
+                    className="w-16 px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-white text-center focus:outline-none focus:border-violet-400"
+                  />
+                  <span className="text-[11px] text-zinc-400 mr-1">days</span>
+                  <button
+                    type="button"
+                    aria-label="Increase AI Memory Time"
+                    onClick={() => setAiMemoryDaysInput((prev) => Math.min(3650, prev + 1))}
+                    className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={aiSaving}
+                    onClick={() =>
+                      saveAIConfigPayload(
+                        { memoryRetentionDays: aiMemoryDaysInput },
+                        `AI Memory Time saved (${aiMemoryDaysInput} day${aiMemoryDaysInput === 1 ? '' : 's'})`
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiSubTab('memory');
+                      loadAIMemory();
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-semibold cursor-pointer"
+                  >
+                    Logs
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {[1, 3, 7, 14, 30, 90].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setAiMemoryDaysInput(d)}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold border cursor-pointer ${
+                      aiMemoryDaysInput === d
+                        ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {d}d
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -9810,47 +10094,497 @@ export const MoreTab: React.FC<MoreTabProps> = ({
               </div>
             )}
           </div>
-        ) : (
+        ) : aiSubTab === 'prompt' ? (
           /* AI Instruction / AI Prompt Tab */
-          <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-xs font-bold text-white">AI Instruction / AI Prompt</h3>
-                <p className="text-[11px] text-zinc-400">
-                  Custom system instructions applied to every /ai conversation across all failover providers.
-                </p>
+          <div className="space-y-4">
+            {/* Multi-Rule Instructions / Extraction Manager */}
+            <div className="glass rounded-2xl p-4 border border-white/10 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-bold text-white">AI Instructions &amp; Extraction Rules ({aiInstructions.length})</h3>
+                  <p className="text-[11px] text-zinc-400">
+                    Add, edit, toggle, or delete multiple instructions prioritized strictly across /ai responses.
+                  </p>
+                </div>
               </div>
-              <span className="text-[10px] font-mono text-zinc-400 shrink-0">
-                {aiPromptDraft.length}/8000
-              </span>
+
+              {/* Add New Instruction Form */}
+              <div className="p-3 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-violet-300">Add New Instruction / Extraction</span>
+                  <span className="text-[10px] font-mono text-zinc-500">{newRuleContent.length}/4000</span>
+                </div>
+                <input
+                  type="text"
+                  value={newRuleTitle}
+                  onChange={(e) => setNewRuleTitle(e.target.value.slice(0, 80))}
+                  placeholder="Title (e.g. Filename-only link, Bengali replies, Tone)"
+                  className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white focus:outline-none focus:border-violet-400"
+                />
+                <textarea
+                  rows={3}
+                  value={newRuleContent}
+                  onChange={(e) => setNewRuleContent(e.target.value.slice(0, 4000))}
+                  placeholder="Write exact instruction or extraction rule..."
+                  className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white focus:outline-none focus:border-violet-400 resize-y"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={aiSaving || !newRuleContent.trim()}
+                    onClick={async () => {
+                      const cleanContent = newRuleContent.trim();
+                      if (!cleanContent) return;
+                      const cleanTitle = newRuleTitle.trim() || `Instruction #${aiInstructions.length + 1}`;
+                      const now = new Date().toISOString();
+                      const newRule: AIInstructionRule = {
+                        id: `rule_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                        title: cleanTitle,
+                        content: cleanContent,
+                        enabled: true,
+                        createdAt: now,
+                        updatedAt: now
+                      };
+                      const nextList = [...aiInstructions, newRule];
+                      const saved = await saveAIConfigPayload({ instructions: nextList }, 'AI instruction added');
+                      if (saved) {
+                        setNewRuleTitle('');
+                        setNewRuleContent('');
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {aiSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                    <span>Add Instruction</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Saved Instruction List */}
+              {aiInstructions.length === 0 ? (
+                <div className="p-4 rounded-xl bg-zinc-950/40 border border-dashed border-zinc-800 text-center text-xs text-zinc-500">
+                  No custom instruction rules added yet. Add one above or use the general prompt below.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {aiInstructions.map((rule, index) => {
+                    const isEditingThis = editingRuleId === rule.id;
+                    return (
+                      <div
+                        key={rule.id}
+                        className={`p-3 rounded-xl border transition-colors ${
+                          rule.enabled !== false
+                            ? 'bg-zinc-950/70 border-zinc-800'
+                            : 'bg-zinc-950/30 border-zinc-800/50 opacity-70'
+                        }`}
+                      >
+                        {isEditingThis ? (
+                          <div className="space-y-2">
+                            <input
+                              type="text"
+                              value={editRuleTitle}
+                              onChange={(e) => setEditRuleTitle(e.target.value.slice(0, 80))}
+                              placeholder="Instruction Title"
+                              className="w-full px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-white focus:outline-none focus:border-violet-400"
+                            />
+                            <textarea
+                              rows={3}
+                              value={editRuleContent}
+                              onChange={(e) => setEditRuleContent(e.target.value.slice(0, 4000))}
+                              className="w-full px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-white focus:outline-none focus:border-violet-400 resize-y"
+                            />
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingRuleId(null)}
+                                className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-semibold cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={aiSaving || !editRuleContent.trim()}
+                                onClick={async () => {
+                                  const nextList = aiInstructions.map((r) =>
+                                    r.id === rule.id
+                                      ? {
+                                          ...r,
+                                          title: editRuleTitle.trim() || r.title,
+                                          content: editRuleContent.trim(),
+                                          updatedAt: new Date().toISOString()
+                                        }
+                                      : r
+                                  );
+                                  const saved = await saveAIConfigPayload({ instructions: nextList }, 'Instruction updated');
+                                  if (saved) {
+                                    setEditingRuleId(null);
+                                  }
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                Save Changes
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-[10px] font-mono text-zinc-500">#{index + 1}</span>
+                                  <span className="text-xs font-bold text-white truncate">{rule.title}</span>
+                                  <span
+                                    className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
+                                      rule.enabled !== false
+                                        ? 'bg-emerald-500/15 text-emerald-300'
+                                        : 'bg-zinc-800 text-zinc-400'
+                                    }`}
+                                  >
+                                    {rule.enabled !== false ? 'Active' : 'Off'}
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={aiSaving}
+                                  onClick={() => {
+                                    const nextList = aiInstructions.map((r) =>
+                                      r.id === rule.id ? { ...r, enabled: r.enabled === false, updatedAt: new Date().toISOString() } : r
+                                    );
+                                    saveAIConfigPayload({ instructions: nextList });
+                                  }}
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-semibold cursor-pointer border ${
+                                    rule.enabled !== false
+                                      ? 'bg-zinc-900 border-zinc-700 text-zinc-300 hover:text-white'
+                                      : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                                  }`}
+                                >
+                                  {rule.enabled !== false ? 'Disable' : 'Enable'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={aiSaving}
+                                  aria-label={`Edit ${rule.title}`}
+                                  onClick={() => {
+                                    setEditingRuleId(rule.id);
+                                    setEditRuleTitle(rule.title);
+                                    setEditRuleContent(rule.content);
+                                  }}
+                                  className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={aiSaving}
+                                  aria-label={`Delete ${rule.title}`}
+                                  onClick={() => {
+                                    const nextList = aiInstructions.filter((r) => r.id !== rule.id);
+                                    if (editingRuleId === rule.id) setEditingRuleId(null);
+                                    saveAIConfigPayload({ instructions: nextList }, 'Instruction removed');
+                                  }}
+                                  className="p-1.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-400 hover:bg-rose-500/20 cursor-pointer disabled:opacity-40"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                            <p className="text-xs text-zinc-300 whitespace-pre-wrap break-words leading-relaxed">
+                              {rule.content}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
-            <textarea
-              rows={8}
-              value={aiPromptDraft}
-              onChange={(e) => setAiPromptDraft(e.target.value.slice(0, 8000))}
-              placeholder="Write custom instructions, tone, rules, or File Bot guidance for your AI assistant..."
-              className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-violet-400 resize-y"
-            />
+            {/* General System Prompt Card (also clearable/removable) */}
+            <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-xs font-bold text-white">Base System Prompt (Optional)</h3>
+                  <p className="text-[11px] text-zinc-400">
+                    Additional base prompt combined with the active instructions above.
+                  </p>
+                </div>
+                <span className="text-[10px] font-mono text-zinc-400 shrink-0">
+                  {aiPromptDraft.length}/8000
+                </span>
+              </div>
 
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-[11px] text-zinc-400">
-                User name, ID, and username are automatically provided to the AI on /ai start.
-              </span>
-              <button
-                type="button"
-                disabled={aiSaving}
-                onClick={() =>
-                  saveAIConfigPayload(
-                    { systemPrompt: aiPromptDraft },
-                    'AI instruction prompt saved'
-                  )
-                }
-                className="px-4 py-2 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-              >
-                {aiSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                <span>Save AI Instruction</span>
-              </button>
+              <textarea
+                rows={5}
+                value={aiPromptDraft}
+                onChange={(e) => setAiPromptDraft(e.target.value.slice(0, 8000))}
+                placeholder="Write custom base instructions or notes for your AI assistant..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-violet-400 resize-y"
+              />
+
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[11px] text-zinc-400">
+                  Supports multilingual conversations &amp; strict custom instruction priority.
+                </span>
+                <div className="flex items-center gap-2">
+                  {aiPromptDraft.trim() && (
+                    <button
+                      type="button"
+                      disabled={aiSaving}
+                      onClick={() => {
+                        setAiPromptDraft('');
+                        saveAIConfigPayload({ systemPrompt: '' }, 'Base system prompt cleared');
+                      }}
+                      className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Clear</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={aiSaving}
+                    onClick={() =>
+                      saveAIConfigPayload(
+                        { systemPrompt: aiPromptDraft },
+                        'Base system prompt saved'
+                      )
+                    }
+                    className="px-4 py-2 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {aiSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                    <span>Save Prompt</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* AI Memory Tab */
+          <div className="space-y-4">
+            {/* Retention Control Card */}
+            <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-xs font-bold text-white flex items-center gap-2">
+                    <Database className="w-4 h-4 text-emerald-300" />
+                    <span>AI Memory Time Retention</span>
+                  </h3>
+                  <p className="text-[11px] text-zinc-400 mt-0.5">
+                    Configure how many days persistent memory keeps user joins, file requests/deliveries, AI chats, admin logins, and management actions in DATA_DIR.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setAiMemoryDaysInput((d) => Math.max(1, d - 1))}
+                    className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <input
+                    type="number"
+                    min={1}
+                    max={3650}
+                    value={aiMemoryDaysInput}
+                    onChange={(e) => setAiMemoryDaysInput(Math.max(1, Math.min(3650, Number(e.target.value) || 1)))}
+                    className="w-16 px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-white text-center focus:outline-none focus:border-violet-400"
+                  />
+                  <span className="text-[11px] text-zinc-400 mr-1">days</span>
+                  <button
+                    type="button"
+                    onClick={() => setAiMemoryDaysInput((d) => Math.min(3650, d + 1))}
+                    className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={aiSaving}
+                    onClick={() =>
+                      saveAIConfigPayload(
+                        { memoryRetentionDays: aiMemoryDaysInput },
+                        `AI Memory Time saved (${aiMemoryDaysInput} day${aiMemoryDaysInput === 1 ? '' : 's'})`
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {[1, 3, 7, 14, 30, 90].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setAiMemoryDaysInput(d)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border cursor-pointer ${
+                        aiMemoryDaysInput === d
+                          ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                          : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {d}d
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={aiMemoryLoading}
+                    onClick={async () => {
+                      try {
+                        const r = await api.purgeExpiredAIMemory();
+                        toast.success(`Purged ${r.removed} expired entry(s); ${r.remaining} retained`);
+                        await loadAIMemory();
+                      } catch (err: any) {
+                        toast.error(err?.message || 'Failed to purge expired entries');
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    Purge Expired
+                  </button>
+                  <button
+                    type="button"
+                    disabled={aiMemoryLoading || aiMemoryTotalRetained === 0}
+                    onClick={async () => {
+                      try {
+                        const r = await api.clearAIMemory();
+                        toast.success(`Cleared ${r.cleared} memory entry(s)`);
+                        await loadAIMemory();
+                      } catch (err: any) {
+                        toast.error(err?.message || 'Failed to clear AI Memory');
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Clear All</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Retained Activity Log Feed */}
+            <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="text-xs font-bold text-white">
+                  Persistent Activity Log ({aiMemoryEntries.length} shown / {aiMemoryTotalRetained} retained)
+                </div>
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={aiMemorySearch}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAiMemorySearch(val);
+                      loadAIMemory(aiMemoryCategory, val);
+                    }}
+                    placeholder="Search user, file, action..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-violet-400"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {(
+                  [
+                    { id: 'all', label: 'All Events' },
+                    { id: 'user_join', label: 'Joins & Starts' },
+                    { id: 'file_activity', label: 'Files & Links' },
+                    { id: 'ai_chat', label: 'AI Chats' },
+                    { id: 'admin_login', label: 'Admin Logins' },
+                    { id: 'admin_action', label: 'Admin Actions' }
+                  ] as Array<{ id: AIMemoryCategory | 'all'; label: string }>
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => {
+                      setAiMemoryCategory(cat.id);
+                      loadAIMemory(cat.id, aiMemorySearch);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                      aiMemoryCategory === cat.id
+                        ? 'bg-violet-500 text-white border-violet-400'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              {aiMemoryLoading ? (
+                <div className="py-8 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Loading persistent AI memory...</span>
+                </div>
+              ) : aiMemoryEntries.length === 0 ? (
+                <div className="p-6 rounded-xl bg-zinc-950/40 border border-dashed border-zinc-800 text-center text-xs text-zinc-500">
+                  No retained activity entries match this filter inside the last {aiConfigState.memoryRetentionDays || 7} day(s).
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-[480px] overflow-y-auto pr-1">
+                  {aiMemoryEntries.map((entry) => {
+                    const badgeStyle =
+                      entry.category === 'user_join'
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/25'
+                        : entry.category === 'file_activity'
+                        ? 'bg-sky-500/15 text-sky-300 border-sky-500/25'
+                        : entry.category === 'ai_chat'
+                        ? 'bg-violet-500/15 text-violet-300 border-violet-500/25'
+                        : entry.category === 'admin_login'
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/25'
+                        : 'bg-rose-500/15 text-rose-300 border-rose-500/25';
+                    const catLabel =
+                      entry.category === 'user_join'
+                        ? 'Join/Start'
+                        : entry.category === 'file_activity'
+                        ? 'File/Link'
+                        : entry.category === 'ai_chat'
+                        ? 'AI Chat'
+                        : entry.category === 'admin_login'
+                        ? 'Admin Login'
+                        : 'Admin Action';
+
+                    return (
+                      <div
+                        key={entry.id}
+                        className="p-3 rounded-xl bg-zinc-950/70 border border-zinc-800/80 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-2">
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${badgeStyle}`}>
+                              {catLabel}
+                            </span>
+                            <span className="text-[10px] font-mono text-zinc-400">{entry.action}</span>
+                          </div>
+                          <span className="text-[10px] font-mono text-zinc-500">
+                            {new Date(entry.createdAt).toLocaleString()}
+                          </span>
+                        </div>
+                        <p className="text-xs text-zinc-200 break-words leading-relaxed">
+                          {entry.summary}
+                        </p>
+                        {(entry.details || entry.itemName) && (
+                          <div className="text-[10px] text-zinc-400 flex items-center gap-3 flex-wrap">
+                            {entry.itemName && <span>Item: {entry.itemName}</span>}
+                            {entry.details && <span>{entry.details}</span>}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}

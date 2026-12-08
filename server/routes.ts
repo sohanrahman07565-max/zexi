@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
 import dotenv from 'dotenv';
-import { storage, StorageManager, storageContext, AdminUser, ItemRecord, ItemFileEntry, TriggerType, OpenMode, ClonedBotRecord, SharedStorageService, KeyPoolRecord, FreeFireGuestAccountRecord, DEFAULT_MODERATION_DURATIONS, sanitizeModerationDurations } from './storage';
+import { storage, StorageManager, storageContext, AdminUser, ItemRecord, ItemFileEntry, TriggerType, OpenMode, ClonedBotRecord, SharedStorageService, KeyPoolRecord, FreeFireGuestAccountRecord, DEFAULT_MODERATION_DURATIONS, sanitizeModerationDurations, AIMemoryCategory } from './storage';
 import { TelegramService, TelegramBotManager, BotSingletonLock, getItemPayload } from './telegram';
 import { hashPassword, verifyPassword, signSessionToken, verifySessionToken } from './auth';
 import { FreeFireGuestService, parseGuestCredentialsFromBuffer } from './ffGuestApi';
@@ -22,6 +22,7 @@ import {
 import {
   maskSecretKey,
   sanitizeProviderList,
+  sanitizeInstructionList,
   callSingleAIProvider,
   getActiveConfirmedProviders,
   getProviderModelChain,
@@ -32,6 +33,27 @@ import {
 dotenv.config({ override: true });
 
 export const apiRouter = Router();
+
+async function logAdminMemoryAction(
+  targetStorage: SharedStorageService,
+  admin: AdminUser | undefined,
+  action: string,
+  summary: string,
+  extra?: { targetId?: string; targetName?: string; itemId?: string; itemName?: string; details?: string }
+): Promise<void> {
+  await targetStorage
+    .addAIMemoryEntry({
+      category: 'admin_action',
+      action,
+      summary,
+      actorId: admin?.telegramId || admin?.id || 'admin',
+      actorName: admin?.name || 'Admin',
+      actorUsername: admin?.username,
+      actorRole: admin?.role || 'admin',
+      ...extra
+    })
+    .catch(() => {});
+}
 
 // Multi-Bot Request Routing Middleware:
 // Sets active bot storage context for the current HTTP request via x-bot-id header, ?bot_id=, or req.body.bot_id
@@ -429,6 +451,15 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
 
     clonedAuth.adminUser.lastLoginAt = new Date().toISOString();
     await clonedAuth.storage.saveAdmin(clonedAuth.adminUser);
+    await clonedAuth.storage.addAIMemoryEntry({
+      category: 'admin_login',
+      action: 'panel_password_login',
+      summary: `Admin ${clonedAuth.adminUser.name} (${clonedAuth.adminUser.role}) logged into Admin Panel for @${clonedAuth.clonedBot.username}`,
+      actorId: clonedAuth.adminUser.telegramId || clonedAuth.adminUser.id,
+      actorName: clonedAuth.adminUser.name,
+      actorUsername: clonedAuth.adminUser.username,
+      actorRole: clonedAuth.adminUser.role
+    }).catch(() => {});
 
     console.info(`[Auth] Cloned bot sub-admin successfully authenticated for @${clonedAuth.clonedBot.username} (${clonedAuth.clonedBot.id})!`);
     return res.json({
@@ -595,6 +626,15 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
 
   matchedAdmin.lastLoginAt = new Date().toISOString();
   await storage.saveAdmin(matchedAdmin);
+  await storage.addAIMemoryEntry({
+    category: 'admin_login',
+    action: 'panel_password_login',
+    summary: `Admin ${matchedAdmin.name} (${matchedAdmin.role}) logged into Admin Panel`,
+    actorId: matchedAdmin.telegramId || matchedAdmin.id,
+    actorName: matchedAdmin.name,
+    actorUsername: matchedAdmin.username,
+    actorRole: matchedAdmin.role
+  }).catch(() => {});
 
   return res.json({
     success: true,
@@ -1233,6 +1273,15 @@ apiRouter.post('/auth/telegram-login', async (req: Request, res: Response) => {
 
   admin.lastLoginAt = new Date().toISOString();
   await storage.saveAdmin(admin);
+  await storage.addAIMemoryEntry({
+    category: 'admin_login',
+    action: 'telegram_widget_login',
+    summary: `Admin ${admin.name} (${admin.role}) logged into Admin Panel via Telegram Login`,
+    actorId: admin.telegramId || admin.id,
+    actorName: admin.name,
+    actorUsername: admin.username,
+    actorRole: admin.role
+  }).catch(() => {});
 
   console.info(`[Auth] Verified Telegram Admin logged in: ${admin.name} (Telegram ID: ${admin.id})`);
 
@@ -1359,6 +1408,15 @@ apiRouter.post('/auth/tma', async (req: Request, res: Response) => {
 
   admin.lastLoginAt = new Date().toISOString();
   await targetStorage.saveAdmin(admin);
+  await targetStorage.addAIMemoryEntry({
+    category: 'admin_login',
+    action: 'telegram_mini_app_login',
+    summary: `Admin ${admin.name} (${admin.role}) logged into Admin Panel via Telegram Mini App`,
+    actorId: admin.telegramId || admin.id,
+    actorName: admin.name,
+    actorUsername: admin.username,
+    actorRole: admin.role
+  }).catch(() => {});
 
   console.info(`[TMA Auth] Authenticated admin ${admin.name} (${admin.role}) via Telegram Mini App on bot=${verifiedBotId}`);
   return res.json({
@@ -1517,6 +1575,7 @@ apiRouter.post('/users/:id/ban', authenticate, async (req: Request, res: Respons
   }
 
   try {
+    const currentAdmin = (req as any).admin as AdminUser;
     const updated = await storage.toggleBanUser(userId);
     // If the user was unbanned, restore access in Telegram groups/channels as well
     if (updated && !updated.isBanned) {
@@ -1524,6 +1583,14 @@ apiRouter.post('/users/:id/ban', authenticate, async (req: Request, res: Respons
         console.warn('[Telegram] unbanUserInConnectedChats error:', err);
       });
     }
+    const targetDisplay = updated ? ([updated.firstName, updated.lastName].filter(Boolean).join(' ').trim() || updated.username || userId) : userId;
+    await logAdminMemoryAction(
+      storage,
+      currentAdmin,
+      updated?.isBanned ? 'ban_user' : 'unban_user',
+      `${currentAdmin?.name || 'Admin'} ${updated?.isBanned ? 'banned' : 'unbanned'} user ${targetDisplay} (${userId}) via Admin Panel`,
+      { targetId: String(userId), targetName: targetDisplay }
+    );
     return res.json({ success: true, user: updated });
   } catch (err: any) {
     return res.status(400).json({ error: err.message || 'Failed to update user ban status' });
@@ -1537,12 +1604,21 @@ apiRouter.post('/users/:id/unban', authenticate, async (req: Request, res: Respo
     return res.status(400).json({ error: 'User ID is required' });
   }
   try {
+    const currentAdmin = (req as any).admin as AdminUser;
     const updated = await storage.setBotUserBanned(userId, false);
     if (updated) {
       TelegramService.unbanUserInConnectedChats(userId).catch(err => {
         console.warn('[Telegram] unbanUserInConnectedChats error:', err);
       });
     }
+    const targetDisplay = updated ? ([updated.firstName, updated.lastName].filter(Boolean).join(' ').trim() || updated.username || userId) : userId;
+    await logAdminMemoryAction(
+      storage,
+      currentAdmin,
+      'unban_user',
+      `${currentAdmin?.name || 'Admin'} unbanned user ${targetDisplay} (${userId}) via Admin Panel`,
+      { targetId: String(userId), targetName: targetDisplay }
+    );
     return res.json({ success: true, user: updated });
   } catch (err: any) {
     return res.status(400).json({ error: err.message || 'Failed to unban user' });
@@ -1617,6 +1693,13 @@ apiRouter.post('/users/:id/grant-admin', authenticate, async (req: Request, res:
     const rawToken = await storage.createSession(adminRecord.id, adminRecord.role, sessionBotId);
     const accessToken = signSessionToken(rawToken);
     const { passwordHash: _, ...sanitized } = adminRecord;
+    await logAdminMemoryAction(
+      storage,
+      currentAdmin,
+      'grant_admin',
+      `${currentAdmin.name} granted ${adminRecord.role} admin role to ${adminRecord.name} (${resolvedId})`,
+      { targetId: resolvedId, targetName: adminRecord.name }
+    );
 
     return res.json({
       success: true,
@@ -1658,6 +1741,13 @@ apiRouter.post('/users/:id/revoke-admin', authenticate, async (req: Request, res
     }
 
     await storage.setBotUserAdmin(targetId, false).catch(() => {});
+    await logAdminMemoryAction(
+      storage,
+      currentAdmin,
+      'revoke_admin',
+      `${currentAdmin.name} revoked admin privileges from ${matched?.name || targetId}`,
+      { targetId: matched?.id || targetId, targetName: matched?.name || targetId }
+    );
     return res.json({ success: true, message: 'Administrator permissions revoked' });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Failed to revoke admin permissions' });
@@ -2759,6 +2849,13 @@ apiRouter.post('/items', authenticate, async (req: Request, res: Response) => {
   }
 
   await storage.saveItem(item);
+  await logAdminMemoryAction(
+    storage,
+    admin,
+    'create_item',
+    `${admin?.name || 'Admin'} created ${item.type} item "${item.name}" (${allTriggers.join(', ')})`,
+    { itemId: item.id, itemName: item.name }
+  );
   return res.json({ success: true, item });
 });
 
@@ -2919,6 +3016,13 @@ apiRouter.put('/items/:id', authenticate, async (req: Request, res: Response) =>
   };
 
   await storage.saveItem(updated);
+  await logAdminMemoryAction(
+    storage,
+    admin,
+    'update_item',
+    `${admin?.name || 'Admin'} updated ${updated.type} item "${updated.name}"`,
+    { itemId: updated.id, itemName: updated.name }
+  );
   return res.json({ success: true, item: updated });
 });
 
@@ -2939,6 +3043,15 @@ apiRouter.delete('/items/:id', authenticate, async (req: Request, res: Response)
   }
 
   const deleted = await storage.deleteItem(id);
+  if (deleted) {
+    await logAdminMemoryAction(
+      storage,
+      admin,
+      'delete_item',
+      `${admin?.name || 'Admin'} deleted ${existing.type} item "${existing.name}"`,
+      { itemId: existing.id, itemName: existing.name }
+    );
+  }
   return res.json({ success: deleted });
 });
 
@@ -3553,7 +3666,15 @@ apiRouter.post('/admins', authenticate, requirePermission('admins_manage'), asyn
     createdAt: new Date().toISOString()
   };
 
+  const currentAdmin = (req as any).admin as AdminUser;
   await storage.saveAdmin(newAdmin);
+  await logAdminMemoryAction(
+    storage,
+    currentAdmin,
+    'add_admin',
+    `${currentAdmin?.name || 'Admin'} added admin "${newAdmin.name}" (${newAdmin.role})`,
+    { targetId: newAdmin.id, targetName: newAdmin.name }
+  );
   const { passwordHash: _, ...rest } = newAdmin;
   return res.json({ success: true, admin: rest });
 });
@@ -3566,6 +3687,7 @@ apiRouter.put('/admins/:id', authenticate, requirePermission('admins_manage'), a
     return res.status(404).json({ error: 'Admin not found' });
   }
 
+  const currentAdmin = (req as any).admin as AdminUser;
   const { name, password, role, permissions, enabled } = req.body;
   if (name !== undefined) admin.name = String(name).trim();
   if (enabled !== undefined) admin.enabled = Boolean(enabled);
@@ -3576,6 +3698,13 @@ apiRouter.put('/admins/:id', authenticate, requirePermission('admins_manage'), a
   }
 
   await storage.saveAdmin(admin);
+  await logAdminMemoryAction(
+    storage,
+    currentAdmin,
+    'update_admin',
+    `${currentAdmin?.name || 'Admin'} updated admin "${admin.name}" (${admin.id})`,
+    { targetId: admin.id, targetName: admin.name }
+  );
   const { passwordHash: _, ...rest } = admin;
   return res.json({ success: true, admin: rest });
 });
@@ -3611,6 +3740,13 @@ apiRouter.delete('/admins/:id', authenticate, requirePermission('admins_manage')
   const deleted = await storage.deleteAdmin(id);
   if (deleted) {
     await storage.setBotUserAdmin(id, false).catch(() => {});
+    await logAdminMemoryAction(
+      storage,
+      currentAdmin,
+      'delete_admin',
+      `${currentAdmin?.name || 'Admin'} removed admin "${target?.name || id}"`,
+      { targetId: id, targetName: target?.name || id }
+    );
   }
   return res.json({ success: deleted });
 });
@@ -3690,6 +3826,7 @@ apiRouter.get('/settings', authenticate, async (_req: Request, res: Response) =>
     aiConfig: {
       enabled: settings.aiConfig?.enabled !== false,
       idleTimeoutMinutes: Math.max(1, Math.min(120, Math.round(Number(settings.aiConfig?.idleTimeoutMinutes) || 3))),
+      memoryRetentionDays: Math.max(1, Math.min(3650, Math.round(Number(settings.aiConfig?.memoryRetentionDays) || 7))),
       systemPrompt: String(settings.aiConfig?.systemPrompt || ''),
       providers: (settings.aiConfig?.providers || []).map((p) => ({
         id: p.id,
@@ -3816,6 +3953,15 @@ apiRouter.put('/settings', authenticate, requirePermission('settings_edit'), asy
 
   cachedBotInfoPayload = null;
   const newSettings = await storage.updateSettings(updates);
+  const updatedKeys = Object.keys(updates).filter((k) => k !== 'botToken');
+  if (updatedKeys.length > 0) {
+    await logAdminMemoryAction(
+      storage,
+      currentAdmin,
+      'update_settings',
+      `${currentAdmin?.name || 'Admin'} updated bot settings (${updatedKeys.slice(0, 6).join(', ')})`
+    );
+  }
   if (
     forceSubEnabled !== undefined ||
     forceJoinMode !== undefined ||
@@ -4224,13 +4370,17 @@ function formatSafeAIConfigResponse(settings: Awaited<ReturnType<typeof storage.
   const ai = settings.aiConfig || {
     enabled: true,
     idleTimeoutMinutes: 3,
+    memoryRetentionDays: 7,
     systemPrompt: '',
+    instructions: [],
     providers: []
   };
   return {
     enabled: ai.enabled !== false,
     idleTimeoutMinutes: Math.max(1, Math.min(120, Math.round(Number(ai.idleTimeoutMinutes) || 3))),
+    memoryRetentionDays: Math.max(1, Math.min(3650, Math.round(Number(ai.memoryRetentionDays) || 7))),
     systemPrompt: String(ai.systemPrompt || ''),
+    instructions: Array.isArray(ai.instructions) ? ai.instructions : [],
     providers: (Array.isArray(ai.providers) ? ai.providers : []).map((p) => ({
       id: p.id,
       name: p.name,
@@ -4267,11 +4417,14 @@ apiRouter.get('/ai-config', authenticate, async (_req: Request, res: Response) =
 // PUT /api/ai-config
 apiRouter.put('/ai-config', authenticate, requirePermission('settings_edit'), async (req: Request, res: Response) => {
   try {
+    const currentAdmin = (req as any).admin as AdminUser;
     const currentSettings = await storage.getSettings();
     const currentAI = currentSettings.aiConfig || {
       enabled: true,
       idleTimeoutMinutes: 3,
+      memoryRetentionDays: 7,
       systemPrompt: '',
+      instructions: [],
       providers: []
     };
 
@@ -4280,9 +4433,16 @@ apiRouter.put('/ai-config', authenticate, requirePermission('settings_edit'), as
       ? Number(req.body.idleTimeoutMinutes)
       : currentAI.idleTimeoutMinutes;
     const nextIdleTimeout = Math.max(1, Math.min(120, Math.round(Number.isFinite(rawTimeout) ? rawTimeout : 3)));
+    const rawMemoryDays = req.body?.memoryRetentionDays !== undefined
+      ? Number(req.body.memoryRetentionDays)
+      : (currentAI.memoryRetentionDays ?? 7);
+    const nextMemoryRetentionDays = Math.max(1, Math.min(3650, Math.round(Number.isFinite(rawMemoryDays) && rawMemoryDays >= 1 ? rawMemoryDays : 7)));
     const nextSystemPrompt = req.body?.systemPrompt !== undefined
       ? String(req.body.systemPrompt || '').slice(0, 8000)
       : String(currentAI.systemPrompt || '');
+    const nextInstructions = Array.isArray(req.body?.instructions)
+      ? sanitizeInstructionList(req.body.instructions)
+      : (Array.isArray(currentAI.instructions) ? currentAI.instructions : []);
     const nextProviders = Array.isArray(req.body?.providers)
       ? sanitizeProviderList(req.body.providers, currentAI.providers || [])
       : (currentAI.providers || []);
@@ -4307,16 +4467,72 @@ apiRouter.put('/ai-config', authenticate, requirePermission('settings_edit'), as
       aiConfig: {
         enabled: nextEnabled,
         idleTimeoutMinutes: nextIdleTimeout,
+        memoryRetentionDays: nextMemoryRetentionDays,
         systemPrompt: nextSystemPrompt,
+        instructions: nextInstructions,
         providers: nextProviders,
         ...(nextSttEndpoint ? { sttEndpoint: nextSttEndpoint } : {}),
         ...(nextSttKey ? { sttApiKey: nextSttKey } : {}),
         ...(nextSttModel ? { sttModel: nextSttModel } : {})
       }
     });
+    await logAdminMemoryAction(
+      storage,
+      currentAdmin,
+      'update_ai_config',
+      `${currentAdmin?.name || 'Admin'} updated AI Management configuration (Memory Time: ${nextMemoryRetentionDays}d, Idle: ${nextIdleTimeout}m, Providers: ${nextProviders.length})`
+    );
     return res.json({ success: true, config: formatSafeAIConfigResponse(updated) });
   } catch (err: any) {
     return res.status(400).json({ error: err.message || 'Failed to save AI configuration' });
+  }
+});
+
+// GET /api/ai-memory
+apiRouter.get('/ai-memory', authenticate, requirePermission('settings_edit'), async (req: Request, res: Response) => {
+  try {
+    const rawCat = String(req.query.category || 'all').trim();
+    const category: AIMemoryCategory | 'all' =
+      rawCat === 'user_join' ||
+      rawCat === 'file_activity' ||
+      rawCat === 'ai_chat' ||
+      rawCat === 'admin_login' ||
+      rawCat === 'admin_action'
+        ? rawCat
+        : 'all';
+    const q = String(req.query.q || '').trim().slice(0, 120);
+    const limit = Math.max(1, Math.min(500, Math.round(Number(req.query.limit) || 100)));
+    const result = await storage.getAIMemoryEntries({ category, query: q, limit });
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to load AI Memory' });
+  }
+});
+
+// POST /api/ai-memory/purge
+apiRouter.post('/ai-memory/purge', authenticate, requirePermission('settings_edit'), async (_req: Request, res: Response) => {
+  try {
+    const result = await storage.purgeExpiredAIMemoryNow();
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to purge expired AI Memory' });
+  }
+});
+
+// DELETE /api/ai-memory
+apiRouter.delete('/ai-memory', authenticate, requirePermission('settings_edit'), async (req: Request, res: Response) => {
+  try {
+    const currentAdmin = (req as any).admin as AdminUser;
+    const cleared = await storage.clearAIMemory();
+    await logAdminMemoryAction(
+      storage,
+      currentAdmin,
+      'clear_ai_memory',
+      `${currentAdmin?.name || 'Admin'} cleared all AI Memory logs (${cleared} entries)`
+    );
+    return res.json({ success: true, cleared });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to clear AI Memory' });
   }
 });
 
@@ -4955,10 +5171,10 @@ apiRouter.get('/bot/status', async (_req: Request, res: Response) => {
 // BROADCAST NOTIFICATION SYSTEM (Rich Media: Photo, Video, Audio, Voice, Text)
 // ============================================================================
 
-// POST /api/broadcast (Send broadcast message to all bot users)
+// POST /api/broadcast (Send broadcast message to all bot users or targeted user IDs)
 apiRouter.post('/broadcast', authenticate, handleMulterSingle('media'), async (req: Request, res: Response) => {
   try {
-    const { message, mediaType = 'text', mediaUrl, pinMessage } = req.body;
+    const { message, mediaType = 'text', mediaUrl, pinMessage, targetUserIds } = req.body;
     const isPinned = pinMessage === true || pinMessage === 'true';
     const mType = (['text', 'photo', 'video', 'audio', 'voice'].includes(mediaType) ? mediaType : 'text') as 'text' | 'photo' | 'video' | 'audio' | 'voice';
 
@@ -4970,78 +5186,58 @@ apiRouter.post('/broadcast', authenticate, handleMulterSingle('media'), async (r
       return res.status(400).json({ error: 'Please select a media file to upload or enter a media URL' });
     }
 
-    const botUsers = await storage.getBotUsers();
-    const activeUsers = botUsers.filter(u => !u.isBanned);
-    const admins = await storage.getAdmins();
-    const settings = await storage.getSettings();
-    const recipientIds = new Set<string>();
+    const parsedTargets: string[] | undefined = Array.isArray(targetUserIds)
+      ? targetUserIds.map((t: any) => String(t || '').trim()).filter(Boolean)
+      : typeof targetUserIds === 'string' && targetUserIds.trim()
+      ? (() => {
+          try {
+            const parsed = JSON.parse(targetUserIds);
+            if (Array.isArray(parsed)) {
+              return parsed.map((t: any) => String(t || '').trim()).filter(Boolean);
+            }
+          } catch {}
+          return targetUserIds.split(/[\s,;]+/).map((t) => t.trim()).filter(Boolean);
+        })()
+      : undefined;
 
-    for (const u of activeUsers) {
-      if (u.id) recipientIds.add(String(u.id).trim());
-    }
-    for (const a of admins) {
-      const aid = String(a.telegramId || a.id).trim();
-      if (aid) recipientIds.add(aid);
-    }
-    if (settings.rootAdminId) {
-      recipientIds.add(String(settings.rootAdminId).trim());
-    }
+    const result = await TelegramService.dispatchBroadcast({
+      message: message ? String(message) : undefined,
+      mediaType: mType,
+      mediaUrl: mediaUrl ? String(mediaUrl).trim() : undefined,
+      fileBuffer: req.file ? req.file.buffer : undefined,
+      fileName: req.file?.originalname,
+      mimeType: req.file?.mimetype,
+      pinMessage: isPinned,
+      targetUserIds: parsedTargets && parsedTargets.length > 0 ? parsedTargets : undefined
+    });
 
-    const targets = Array.from(recipientIds);
-    if (targets.length === 0) {
+    if (result.total === 0) {
       return res.json({
         success: true,
         total: 0,
         sent: 0,
         failed: 0,
-        message: 'No registered bot users found to broadcast to.'
+        message: parsedTargets && parsedTargets.length > 0
+          ? 'No matching users found for the specified target user IDs.'
+          : 'No registered bot users found to broadcast to.'
       });
     }
 
-    let sentCount = 0;
-    let failedCount = 0;
-    let cachedTelegramFileId: string | undefined = mediaUrl ? String(mediaUrl).trim() : undefined;
-
-    for (let i = 0; i < targets.length; i++) {
-      const targetChatId = targets[i];
-
-      try {
-        const sendResult = await TelegramService.sendBroadcastMessage({
-          chatId: targetChatId,
-          message: message ? String(message) : undefined,
-          mediaType: mType,
-          mediaUrl: cachedTelegramFileId,
-          fileBuffer: (req.file && !cachedTelegramFileId) ? req.file.buffer : undefined,
-          fileName: req.file?.originalname,
-          mimeType: req.file?.mimetype,
-          pinMessage: isPinned
-        });
-
-        if (sendResult.ok) {
-          sentCount++;
-          if (sendResult.fileId && !cachedTelegramFileId) {
-            cachedTelegramFileId = sendResult.fileId;
-          }
-        } else {
-          failedCount++;
-          console.warn(`[Broadcast] Delivery failed for ${targetChatId}:`, sendResult.description);
-        }
-      } catch (err: any) {
-        failedCount++;
-        console.warn(`[Broadcast] Error sending to ${targetChatId}:`, err?.message);
-      }
-
-      if (i < targets.length - 1) {
-        await new Promise(resolve => setTimeout(resolve, 40));
-      }
-    }
+    const currentAdmin = (req as any).admin as AdminUser;
+    await logAdminMemoryAction(
+      storage,
+      currentAdmin,
+      'send_broadcast',
+      `${currentAdmin?.name || 'Admin'} sent broadcast (${mType}) to ${result.sent}/${result.total} user(s)`,
+      { details: message ? String(message).slice(0, 160) : undefined }
+    );
 
     return res.json({
       success: true,
-      total: targets.length,
-      sent: sentCount,
-      failed: failedCount,
-      message: `Broadcast successfully sent to ${sentCount} out of ${targets.length} users.`
+      total: result.total,
+      sent: result.sent,
+      failed: result.failed,
+      message: `Broadcast completed — Total: ${result.total}, Successful: ${result.sent}, Failed: ${result.failed}.`
     });
   } catch (err: any) {
     console.error('[Broadcast] Exception during broadcast:', err);
