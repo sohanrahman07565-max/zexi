@@ -593,6 +593,14 @@ export interface TelegramButtonLike {
   [key: string]: any;
 }
 
+const BUTTON_EMOJI_CLUSTER_REGEX =
+  /(?:[#*0-9]\uFE0F?\u20E3|[\u{1F1E6}-\u{1F1FF}]{2}|(?:[\u2600-\u27BF]|\p{Extended_Pictographic})(?:\uFE0F|\uFE0E)?(?:\u200D(?:[\u2600-\u27BF]|\p{Extended_Pictographic})(?:\uFE0F|\uFE0E)?)*)/gu;
+
+function countButtonEmojiClusters(cleanText: string): number {
+  const matches = cleanText.match(BUTTON_EMOJI_CLUSTER_REGEX);
+  return matches ? matches.length : 0;
+}
+
 function removeSubstringRangeCleanly(text: string, start: number, end: number, matchedFallback: string): string {
   const before = text.slice(0, start);
   const after = text.slice(end).replace(/^[\uFE0E\uFE0F]+/, '');
@@ -623,63 +631,94 @@ function extractButtonEmojiMatch(
   const customEmojiId = compiled.normalizedReplacements.get(stripVariationSelector(matchedEmoji));
   if (!customEmojiId) return null;
 
+  const totalEmojiClusters = countButtonEmojiClusters(normalizedText);
+  const isSingleLeadingEmoji = totalEmojiClusters <= 1 && match.index === 0;
+  const candidateRemainder = isSingleLeadingEmoji
+    ? removeSubstringRangeCleanly(
+        normalizedText,
+        match.index,
+        match.index + matchedEmoji.length,
+        matchedEmoji
+      )
+    : normalizedText;
+
   return {
     customEmojiId,
     matchedEmoji,
-    strippedText: removeSubstringRangeCleanly(
-      normalizedText,
-      match.index,
-      match.index + matchedEmoji.length,
-      matchedEmoji
-    )
+    strippedText: candidateRemainder || normalizedText
   };
 }
 
 export function extractExplicitButtonEmojiFromRaw(
   rawText: string,
   customMap?: Record<string, string> | null
-): { customEmojiId: string; strippedText: string } | null {
+): { customEmojiId: string; strippedText: string; isMultiEmoji?: boolean } | null {
   if (!rawText || typeof rawText !== 'string') return null;
 
-  const rawTgPair = rawText.match(
-    /<tg-emoji\b[^>]*\bemoji-id\s*=\s*(?:["']|&quot;|&#39;)?(\d{5,30})(?:["']|&quot;|&#39;)?[^>]*>([\s\S]*?)<\/tg-emoji>/i
+  const cleanAll = sanitizeButtonLabel(rawText).normalize('NFC');
+  const tgTagMatches = Array.from(
+    rawText.matchAll(
+      /(?:<|&lt;)tg-emoji\b[^>]*\bemoji-id\s*=\s*(?:["']|&quot;|&#39;)?(\d{5,30})(?:["']|&quot;|&#39;)?[^>]*(?:>|&gt;)(?:([\s\S]*?)(?:<\/tg-emoji>|&lt;\/tg-emoji&gt;))?/gi
+    )
   );
-  const escapedTgPair = rawTgPair
-    ? null
-    : rawText.match(
-        /&lt;tg-emoji\b[\s\S]*?\bemoji-id\s*=\s*(?:["']|&quot;|&#39;)?(\d{5,30})(?:["']|&quot;|&#39;)?[\s\S]*?&gt;([\s\S]*?)&lt;\/tg-emoji&gt;/i
-      );
-  const singleTgTag = rawTgPair || escapedTgPair
-    ? null
-    : rawText.match(
-        /(?:<|&lt;)tg-emoji\b[^>]*\bemoji-id\s*=\s*(?:["']|&quot;|&#39;)?(\d{5,30})(?:["']|&quot;|&#39;)?[^>]*(?:>|&gt;)/i
-      );
 
-  const tgEmojiMatch = rawTgPair || escapedTgPair || singleTgTag;
-  if (tgEmojiMatch) {
-    const explicitId = tgEmojiMatch[1].trim();
-    if (isValidCustomEmojiId(explicitId)) {
-      const cleanWithoutTag = sanitizeButtonLabel(rawText.replace(tgEmojiMatch[0], '')).normalize('NFC');
-      const fallback = sanitizeButtonLabel(rawText).normalize('NFC');
-      return {
-        customEmojiId: explicitId,
-        strippedText: cleanWithoutTag || fallback
-      };
+  const validTagMatches = tgTagMatches.filter((m) => isValidCustomEmojiId(String(m[1] || '').trim()));
+  if (validTagMatches.length > 0) {
+    const firstMatch = validTagMatches[0];
+    const explicitId = String(firstMatch[1] || '').trim();
+    const totalEmojiClusters = countButtonEmojiClusters(cleanAll);
+    const firstIdx = typeof firstMatch.index === 'number' ? firstMatch.index : -1;
+    const rawBeforeFirst = firstIdx > 0 ? sanitizeButtonLabel(rawText.slice(0, firstIdx)).trim() : '';
+    const isSingleLeadingTag =
+      validTagMatches.length === 1 &&
+      rawBeforeFirst.length === 0 &&
+      totalEmojiClusters <= 1;
+
+    let strippedText = cleanAll;
+    if (isSingleLeadingTag) {
+      const withoutFirst = sanitizeButtonLabel(rawText.replace(firstMatch[0], '')).normalize('NFC');
+      if (withoutFirst) {
+        strippedText = withoutFirst;
+      }
     }
+
+    return {
+      customEmojiId: explicitId,
+      strippedText: strippedText || cleanAll,
+      isMultiEmoji: validTagMatches.length > 1 || totalEmojiClusters > 1
+    };
   }
 
-  const slotTokenMatch = rawText.match(/\{emoji:([a-z0-9_]+)(?:\|([^}]*))?\}/i);
-  if (slotTokenMatch && customMap) {
-    const slotKey = slotTokenMatch[1].trim().toLowerCase();
-    const fallbackInner = (slotTokenMatch[2] || '').trim() || SLOT_BY_KEY.get(slotKey)?.fallback || '';
-    const slotId = lookupCustomEmojiId(slotKey, customMap) || (fallbackInner ? lookupCustomEmojiId(fallbackInner, customMap) : undefined);
-    if (slotId) {
-      const cleanWithoutToken = sanitizeButtonLabel(rawText.replace(slotTokenMatch[0], '')).normalize('NFC');
-      const fallback = sanitizeButtonLabel(rawText).normalize('NFC');
-      return {
-        customEmojiId: slotId,
-        strippedText: cleanWithoutToken || fallback
-      };
+  const slotTokenMatches = Array.from(rawText.matchAll(/\{emoji:([a-z0-9_]+)(?:\|([^}]*))?\}/gi));
+  if (slotTokenMatches.length > 0 && customMap) {
+    for (const slotTokenMatch of slotTokenMatches) {
+      const slotKey = slotTokenMatch[1].trim().toLowerCase();
+      const fallbackInner = (slotTokenMatch[2] || '').trim() || SLOT_BY_KEY.get(slotKey)?.fallback || '';
+      const slotId =
+        lookupCustomEmojiId(slotKey, customMap) ||
+        (fallbackInner ? lookupCustomEmojiId(fallbackInner, customMap) : undefined);
+      if (slotId) {
+        const totalEmojiClusters = countButtonEmojiClusters(cleanAll);
+        const firstIdx = typeof slotTokenMatch.index === 'number' ? slotTokenMatch.index : -1;
+        const rawBeforeFirst = firstIdx > 0 ? sanitizeButtonLabel(rawText.slice(0, firstIdx)).trim() : '';
+        const isSingleLeadingSlot =
+          slotTokenMatches.length === 1 &&
+          rawBeforeFirst.length === 0 &&
+          totalEmojiClusters <= 1;
+
+        let strippedText = cleanAll;
+        if (isSingleLeadingSlot) {
+          const withoutToken = sanitizeButtonLabel(rawText.replace(slotTokenMatch[0], '')).normalize('NFC');
+          if (withoutToken) {
+            strippedText = withoutToken;
+          }
+        }
+        return {
+          customEmojiId: slotId,
+          strippedText: strippedText || cleanAll,
+          isMultiEmoji: slotTokenMatches.length > 1 || totalEmojiClusters > 1
+        };
+      }
     }
   }
 

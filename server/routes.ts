@@ -19,6 +19,15 @@ import {
   getEffectiveCustomEmojiMap,
   sanitizeButtonLabel
 } from './customEmoji';
+import {
+  maskSecretKey,
+  sanitizeProviderList,
+  callSingleAIProvider,
+  getActiveConfirmedProviders,
+  getProviderModelChain,
+  fetchXkiroModels,
+  isValidExternalAiBaseUrl
+} from './aiAgent';
 
 dotenv.config({ override: true });
 
@@ -260,6 +269,13 @@ function getSessionCookieOptions(req: Request, maxAge: number = 12 * 60 * 60 * 1
 // ============================================================================
 // AUTHENTICATION
 // ============================================================================
+
+type BotModeValue = 'file_bot' | 'post_bot' | 'image_url_bot';
+function normalizeBotMode(mode: any): BotModeValue {
+  if (mode === 'post_bot') return 'post_bot';
+  if (mode === 'image_url_bot') return 'image_url_bot';
+  return 'file_bot';
+}
 
 // Helper to look up cloned bot sub-admin credentials strictly scoped to requestedBotId
 async function findClonedBotAuth(cleanId: string, requestedBotId?: string): Promise<{
@@ -881,10 +897,7 @@ apiRouter.get('/auth/login-design', async (req: Request, res: Response) => {
     botUsername = await TelegramService.getBotUsername();
   } catch {}
 
-  const activeBotToken = await TelegramService.getBotToken().catch(() => '');
-  const rawClientSecret = String(process.env.TELEGRAM_CLIENT_SECRET || '').trim();
-  const validClientSecret = rawClientSecret && !rawClientSecret.includes('your_telegram_bot_token') ? rawClientSecret : '';
-  const botToken = validClientSecret || activeBotToken || settings.botToken || '';
+  const botToken = process.env.TELEGRAM_CLIENT_SECRET || process.env.TELEGRAM_BOT_TOKEN || settings.botToken || '';
   const clientId = process.env.TELEGRAM_CLIENT_ID || process.env.TELEGRAM_BOT_ID || (botToken.includes(':') ? botToken.split(':')[0] : '');
 
   const host = req.get('host') || 'localhost:3000';
@@ -1006,13 +1019,7 @@ async function verifyAndAuthorizeTelegramUser(
   }
 
   const settings = await activeStorage.getSettings();
-  const rawClientSecret = String(process.env.TELEGRAM_CLIENT_SECRET || '').trim();
-  const validClientSecret = rawClientSecret && !rawClientSecret.includes('your_telegram_bot_token') ? rawClientSecret : '';
-  const rawStoredTok = String(settings.botToken || '').trim();
-  const validStoredTok = rawStoredTok && !rawStoredTok.includes('your_telegram_bot_token') ? rawStoredTok : '';
-  const rawEnvTok = String(process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
-  const validEnvTok = rawEnvTok && !rawEnvTok.includes('your_telegram_bot_token') ? rawEnvTok : '';
-  const botToken = matchedClonedBot?.token || validClientSecret || validStoredTok || validEnvTok || '';
+  const botToken = matchedClonedBot?.token || process.env.TELEGRAM_CLIENT_SECRET || process.env.TELEGRAM_BOT_TOKEN || settings.botToken || '';
 
   // 1. Verify Telegram Login Widget cryptographic hash signature if provided and not already verified via TMA initData
   if (!skipWidgetHashCheck && tgUser.hash && botToken) {
@@ -1272,13 +1279,12 @@ apiRouter.post('/auth/tma', async (req: Request, res: Response) => {
   const mainStorage = StorageManager.getMainStorage();
   await mainStorage.loadLatest(true);
   const mainSettings = await mainStorage.getSettings();
-  const rawClientSecret = String(process.env.TELEGRAM_CLIENT_SECRET || '').trim();
-  const validClientSecret = rawClientSecret && !rawClientSecret.includes('your_telegram_bot_token') ? rawClientSecret : '';
-  const rawStoredTok = String(mainSettings.botToken || '').trim();
-  const validStoredTok = rawStoredTok && !rawStoredTok.includes('your_telegram_bot_token') ? rawStoredTok : '';
-  const rawEnvTok = String(process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
-  const validEnvTok = rawEnvTok && !rawEnvTok.includes('your_telegram_bot_token') ? rawEnvTok : '';
-  const mainBotToken = (validStoredTok || validClientSecret || validEnvTok || '').trim();
+  const mainBotToken = (
+    process.env.TELEGRAM_BOT_TOKEN ||
+    process.env.TELEGRAM_CLIENT_SECRET ||
+    mainSettings.botToken ||
+    ''
+  ).trim();
   const clonedBots = await mainStorage.getClonedBots().catch(() => []);
 
   let verifiedUser: any = null;
@@ -3370,6 +3376,14 @@ apiRouter.put('/templates/:key', authenticate, requirePermission('messages_edit'
   if (typeof content !== 'string') {
     return res.status(400).json({ error: 'Template content must be a string' });
   }
+  const normalizedMediaType: 'none' | 'photo' | 'video' | 'audio' | 'user_photo' | undefined =
+    mediaType === 'photo' || mediaType === 'video' || mediaType === 'audio' || mediaType === 'user_photo' || mediaType === 'none'
+      ? mediaType
+      : undefined;
+  const normalizedMediaUrl =
+    normalizedMediaType === 'none' || normalizedMediaType === 'user_photo'
+      ? ''
+      : (typeof mediaUrl === 'string' ? mediaUrl.trim() : mediaUrl);
   const isButtonTemplate = key === 'GET_FILE_BUTTON' || key === 'GET_LINK_BUTTON';
   const safeContent = isButtonTemplate ? sanitizeButtonLabel(content) : content;
   const safeButtons = Array.isArray(buttons)
@@ -3379,7 +3393,11 @@ apiRouter.put('/templates/:key', authenticate, requirePermission('messages_edit'
           : b
       )
     : buttons;
-  await storage.updateTemplate(key, safeContent, { mediaType, mediaUrl, buttons: safeButtons });
+  await storage.updateTemplate(key, safeContent, {
+    ...(normalizedMediaType !== undefined ? { mediaType: normalizedMediaType } : {}),
+    ...(normalizedMediaUrl !== undefined ? { mediaUrl: normalizedMediaUrl } : {}),
+    buttons: safeButtons
+  });
   const updated = await storage.getTemplate(key);
   return res.json({ success: true, template: updated });
 });
@@ -3620,15 +3638,15 @@ apiRouter.put('/design', authenticate, requirePermission('design_edit'), async (
 // GET /api/settings
 apiRouter.get('/settings', authenticate, async (_req: Request, res: Response) => {
   const settings = await storage.getSettings();
-  const token = (await TelegramService.getBotToken().catch(() => '')) || '';
+  const token = (process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || settings.botToken || '').trim().replace(/^["']|["']$/g, '');
 
   let botUsername = settings.botUsername || '';
   if (token && !botUsername) {
     try {
-      const me = await TelegramService.callTelegramApi('getMe', {}, token);
+      const me = await TelegramService.callTelegramApi('getMe', {});
       if (me?.ok && me.result?.username) {
         botUsername = me.result.username;
-        await storage.updateSettings({ botUsername, botToken: token, botMode: 'file_bot' });
+        await storage.updateSettings({ botUsername, botToken: token });
       }
     } catch {}
   }
@@ -3651,7 +3669,7 @@ apiRouter.get('/settings', authenticate, async (_req: Request, res: Response) =>
       ? sanitizeModerationDurations(settings.moderationDurations)
       : DEFAULT_MODERATION_DURATIONS.map((d) => ({ ...d })),
     groupWarningLimit: Math.max(1, Math.min(100, Math.round(Number(settings.groupWarningLimit) || 3))),
-    botMode: 'file_bot',
+    botMode: normalizeBotMode(settings.botMode),
     forceSubEnabled: settings.forceSubEnabled ?? false,
     forceJoinMode: settings.forceJoinMode === 'request_only' ? 'request_only' : 'auto_join',
     requiredChannels: Array.isArray(settings.requiredChannels) ? settings.requiredChannels : [],
@@ -3668,7 +3686,32 @@ apiRouter.get('/settings', authenticate, async (_req: Request, res: Response) =>
     })),
     botTokenMasked: maskedToken,
     hasToken: Boolean(token),
-    isConnected: Boolean(token && botUsername)
+    isConnected: Boolean(token && botUsername),
+    aiConfig: {
+      enabled: settings.aiConfig?.enabled !== false,
+      idleTimeoutMinutes: Math.max(1, Math.min(120, Math.round(Number(settings.aiConfig?.idleTimeoutMinutes) || 3))),
+      systemPrompt: String(settings.aiConfig?.systemPrompt || ''),
+      providers: (settings.aiConfig?.providers || []).map((p) => ({
+        id: p.id,
+        name: p.name,
+        provider: p.provider,
+        model: p.model,
+        fallbackModels: Array.isArray(p.fallbackModels) ? p.fallbackModels : [],
+        apiKeyMasked: maskSecretKey(p.apiKey),
+        hasKey: Boolean(p.apiKey),
+        baseUrl: p.baseUrl || '',
+        enabled: p.enabled !== false,
+        confirmed: Boolean(p.confirmed),
+        priority: p.priority ?? 1,
+        lastError: p.lastError,
+        lastUsedAt: p.lastUsedAt,
+        updatedAt: p.updatedAt
+      })),
+      sttEndpoint: String(settings.aiConfig?.sttEndpoint || ''),
+      sttApiKeyMasked: maskSecretKey(settings.aiConfig?.sttApiKey),
+      hasSttKey: Boolean(settings.aiConfig?.sttApiKey),
+      sttModel: String(settings.aiConfig?.sttModel || '')
+    }
   });
 });
 
@@ -3689,42 +3732,9 @@ apiRouter.put('/settings', authenticate, requirePermission('settings_edit'), asy
     forceJoinMode,
     requiredChannels
   } = req.body;
-  const updates: any = { botMode: 'file_bot' };
-  const activeBotId = String((storage as any)?.botId || 'main').trim() || 'main';
-  let tokenChanged = false;
-  let verifiedNewBotName = '';
-  let cleanNewToken = '';
-
-  if (typeof botToken === 'string' && botToken.trim() !== '') {
-    const rawTok = botToken.trim().replace(/^["']|["']$/g, '');
-    const tokMatch = rawTok.match(/\b(\d{5,16}:[A-Za-z0-9_-]{20,})\b/);
-    cleanNewToken = tokMatch ? tokMatch[1] : rawTok;
-    const previousToken = await TelegramService.getBotToken().catch(() => '');
-    if (cleanNewToken && cleanNewToken !== previousToken) {
-      const me = await TelegramService.callTelegramApi('getMe', {}, cleanNewToken);
-      if (!me?.ok || !me.result) {
-        return res.status(400).json({ error: me?.description || 'Invalid Telegram bot token.' });
-      }
-      if (activeBotId === 'main') {
-        const clonedList = await StorageManager.getMainStorage().getClonedBots().catch(() => []);
-        if (clonedList.some((b) => String(b.token || '').trim() === cleanNewToken)) {
-          return res.status(400).json({ error: 'This bot token is already running as a cloned bot.' });
-        }
-        await TelegramService.stopBot(false);
-      } else {
-        const mainToken = (await StorageManager.getMainStorage().getSettings().catch(() => null))?.botToken || '';
-        if (mainToken && mainToken.trim() === cleanNewToken) {
-          return res.status(400).json({ error: 'This bot token is already used by the main bot.' });
-        }
-      }
-      updates.botToken = cleanNewToken;
-      updates.botUsername = String(me.result.username || '').replace(/^@+/, '').trim();
-      updates.botStopped = false;
-      verifiedNewBotName = String(me.result.first_name || '').trim();
-      tokenChanged = true;
-    }
-  }
-  if (botUsername !== undefined && !tokenChanged) updates.botUsername = botUsername.trim();
+  const updates: any = {};
+  if (botToken !== undefined && botToken.trim() !== '') updates.botToken = botToken.trim();
+  if (botUsername !== undefined) updates.botUsername = botUsername.trim();
   if (rootAdminId !== undefined) updates.rootAdminId = rootAdminId.trim();
   if (maxBotMessagesPerChat !== undefined) updates.maxBotMessagesPerChat = Number(maxBotMessagesPerChat) || 10;
   if (dailyCleanupEnabled !== undefined) updates.dailyCleanupEnabled = Boolean(dailyCleanupEnabled);
@@ -3761,6 +3771,7 @@ apiRouter.put('/settings', authenticate, requirePermission('settings_edit'), asy
   }
   if (req.body.chatWhitelistEnabled !== undefined) updates.chatWhitelistEnabled = Boolean(req.body.chatWhitelistEnabled);
   if (req.body.guestLikesEnabled !== undefined) updates.guestLikesEnabled = Boolean(req.body.guestLikesEnabled);
+  if (req.body.botMode !== undefined) updates.botMode = normalizeBotMode(req.body.botMode);
   if (req.body.customEmojiRules !== undefined) {
     const sanitizedRules = sanitizeCustomEmojiRules(req.body.customEmojiRules);
     updates.customEmojiRules = sanitizedRules;
@@ -3780,6 +3791,7 @@ apiRouter.put('/settings', authenticate, requirePermission('settings_edit'), asy
           inviteLink: String(c.inviteLink || '').trim(),
           ...(c.requestInviteLink ? { requestInviteLink: String(c.requestInviteLink).trim() } : {}),
           enabled: c.enabled !== false,
+          ...(typeof c.autoApprove === 'boolean' ? { autoApprove: c.autoApprove } : {}),
           isAutoDetected: Boolean(c.isAutoDetected),
           type: c.type || 'channel',
           username: c.username ? String(c.username).trim() : undefined,
@@ -3802,31 +3814,8 @@ apiRouter.put('/settings', authenticate, requirePermission('settings_edit'), asy
     }
   }
 
-  invalidateBotInfoCache(activeBotId);
+  cachedBotInfoPayload = null;
   const newSettings = await storage.updateSettings(updates);
-  if (tokenChanged) {
-    if (activeBotId === 'main') {
-      await TelegramService.cleanBotMemory().catch(() => {});
-      await TelegramService.startBot().catch(() => false);
-      invalidateBotInfoCache('main');
-    } else {
-      const mainStorage = StorageManager.getMainStorage();
-      const cloned = await mainStorage.getClonedBots().catch(() => []);
-      const targetClone = cloned.find((b) => b.id === activeBotId);
-      if (targetClone) {
-        await mainStorage.saveClonedBot({
-          ...targetClone,
-          token: cleanNewToken,
-          username: updates.botUsername ?? targetClone.username,
-          name: verifiedNewBotName || targetClone.name,
-          status: 'active',
-          botMode: 'file_bot'
-        });
-      }
-      await TelegramBotManager.restartBot(activeBotId).catch(() => false);
-      invalidateBotInfoCache(activeBotId);
-    }
-  }
   if (
     forceSubEnabled !== undefined ||
     forceJoinMode !== undefined ||
@@ -3851,7 +3840,7 @@ apiRouter.put('/settings', authenticate, requirePermission('settings_edit'), asy
         ? sanitizeModerationDurations(newSettings.moderationDurations)
         : DEFAULT_MODERATION_DURATIONS.map((d) => ({ ...d })),
       groupWarningLimit: Math.max(1, Math.min(100, Math.round(Number(newSettings.groupWarningLimit) || 3))),
-      botMode: 'file_bot',
+      botMode: normalizeBotMode(newSettings.botMode),
       forceSubEnabled: newSettings.forceSubEnabled ?? false,
       forceJoinMode: newSettings.forceJoinMode === 'request_only' ? 'request_only' : 'auto_join',
       autoApproveJoinRequests: newSettings.autoApproveJoinRequests ?? true,
@@ -4206,6 +4195,202 @@ apiRouter.post('/settings/toggle-channel', authenticate, requirePermission('sett
   }
 });
 
+// POST /api/settings/toggle-channel-auto-approve - Toggle Auto Approval independently per Sub Force channel
+apiRouter.post('/settings/toggle-channel-auto-approve', authenticate, requirePermission('settings_edit'), async (req: Request, res: Response) => {
+  try {
+    const { channelId, autoApprove } = req.body;
+    if (!channelId) {
+      return res.status(400).json({ error: 'channelId is required' });
+    }
+    const updated = await storage.toggleForceSubChannelAutoApprove(
+      String(channelId),
+      autoApprove !== undefined ? Boolean(autoApprove) : undefined
+    );
+    if (!updated) {
+      return res.status(404).json({ error: 'Channel not found' });
+    }
+    TelegramService.invalidateForceSubCache();
+    return res.json({ success: true, channel: updated });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to toggle channel auto approval' });
+  }
+});
+
+// ============================================================================
+// AI AGENT CONFIGURATION (ALL AI MANAGEMENT & CUSTOM PROMPT)
+// ============================================================================
+
+function formatSafeAIConfigResponse(settings: Awaited<ReturnType<typeof storage.getSettings>>) {
+  const ai = settings.aiConfig || {
+    enabled: true,
+    idleTimeoutMinutes: 3,
+    systemPrompt: '',
+    providers: []
+  };
+  return {
+    enabled: ai.enabled !== false,
+    idleTimeoutMinutes: Math.max(1, Math.min(120, Math.round(Number(ai.idleTimeoutMinutes) || 3))),
+    systemPrompt: String(ai.systemPrompt || ''),
+    providers: (Array.isArray(ai.providers) ? ai.providers : []).map((p) => ({
+      id: p.id,
+      name: p.name,
+      provider: p.provider,
+      model: p.model,
+      fallbackModels: Array.isArray(p.fallbackModels) ? p.fallbackModels : [],
+      apiKeyMasked: maskSecretKey(p.apiKey),
+      hasKey: Boolean(p.apiKey),
+      baseUrl: p.baseUrl || '',
+      enabled: p.enabled !== false,
+      confirmed: Boolean(p.confirmed),
+      priority: p.priority ?? 1,
+      lastError: p.lastError,
+      lastUsedAt: p.lastUsedAt,
+      updatedAt: p.updatedAt
+    })),
+    sttEndpoint: String(ai.sttEndpoint || ''),
+    sttApiKeyMasked: maskSecretKey(ai.sttApiKey),
+    hasSttKey: Boolean(ai.sttApiKey),
+    sttModel: String(ai.sttModel || '')
+  };
+}
+
+// GET /api/ai-config
+apiRouter.get('/ai-config', authenticate, async (_req: Request, res: Response) => {
+  try {
+    const settings = await storage.getSettings();
+    return res.json({ success: true, config: formatSafeAIConfigResponse(settings) });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to load AI configuration' });
+  }
+});
+
+// PUT /api/ai-config
+apiRouter.put('/ai-config', authenticate, requirePermission('settings_edit'), async (req: Request, res: Response) => {
+  try {
+    const currentSettings = await storage.getSettings();
+    const currentAI = currentSettings.aiConfig || {
+      enabled: true,
+      idleTimeoutMinutes: 3,
+      systemPrompt: '',
+      providers: []
+    };
+
+    const nextEnabled = req.body?.enabled !== undefined ? Boolean(req.body.enabled) : currentAI.enabled !== false;
+    const rawTimeout = req.body?.idleTimeoutMinutes !== undefined
+      ? Number(req.body.idleTimeoutMinutes)
+      : currentAI.idleTimeoutMinutes;
+    const nextIdleTimeout = Math.max(1, Math.min(120, Math.round(Number.isFinite(rawTimeout) ? rawTimeout : 3)));
+    const nextSystemPrompt = req.body?.systemPrompt !== undefined
+      ? String(req.body.systemPrompt || '').slice(0, 8000)
+      : String(currentAI.systemPrompt || '');
+    const nextProviders = Array.isArray(req.body?.providers)
+      ? sanitizeProviderList(req.body.providers, currentAI.providers || [])
+      : (currentAI.providers || []);
+
+    const nextSttEndpoint = req.body?.sttEndpoint !== undefined
+      ? String(req.body.sttEndpoint || '').trim()
+      : String(currentAI.sttEndpoint || '');
+    if (nextSttEndpoint && !isValidExternalAiBaseUrl(nextSttEndpoint)) {
+      return res.status(400).json({ error: 'Invalid Speech-to-Text endpoint URL. Must be a public https:// URL.' });
+    }
+
+    const rawSttKey = typeof req.body?.sttApiKey === 'string' ? req.body.sttApiKey.trim() : '';
+    const nextSttKey = req.body?.clearSttKey
+      ? ''
+      : (rawSttKey && !rawSttKey.includes('••••') ? rawSttKey : String(currentAI.sttApiKey || ''));
+
+    const nextSttModel = req.body?.sttModel !== undefined
+      ? String(req.body.sttModel || '').trim().slice(0, 100)
+      : String(currentAI.sttModel || '');
+
+    const updated = await storage.updateSettings({
+      aiConfig: {
+        enabled: nextEnabled,
+        idleTimeoutMinutes: nextIdleTimeout,
+        systemPrompt: nextSystemPrompt,
+        providers: nextProviders,
+        ...(nextSttEndpoint ? { sttEndpoint: nextSttEndpoint } : {}),
+        ...(nextSttKey ? { sttApiKey: nextSttKey } : {}),
+        ...(nextSttModel ? { sttModel: nextSttModel } : {})
+      }
+    });
+    return res.json({ success: true, config: formatSafeAIConfigResponse(updated) });
+  } catch (err: any) {
+    return res.status(400).json({ error: err.message || 'Failed to save AI configuration' });
+  }
+});
+
+// POST /api/ai-config/xkiro-models
+apiRouter.post('/ai-config/xkiro-models', authenticate, requirePermission('settings_edit'), async (req: Request, res: Response) => {
+  try {
+    let apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    const providerId = typeof req.body?.providerId === 'string' ? req.body.providerId.trim() : '';
+    if ((!apiKey || apiKey.includes('••••')) && providerId) {
+      const settings = await storage.getSettings();
+      const matched = (settings.aiConfig?.providers || []).find((p) => p.id === providerId);
+      apiKey = matched?.apiKey || '';
+    }
+    const catalog = await fetchXkiroModels(apiKey || undefined);
+    return res.json({ success: true, ...catalog });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to fetch Xkiro models' });
+  }
+});
+
+// POST /api/ai-config/test
+apiRouter.post('/ai-config/test', authenticate, requirePermission('settings_edit'), async (req: Request, res: Response) => {
+  try {
+    const settings = await storage.getSettings();
+    const aiConfig = settings.aiConfig || {
+      enabled: true,
+      idleTimeoutMinutes: 3,
+      systemPrompt: '',
+      providers: []
+    };
+    const requestedId = req.body?.providerId ? String(req.body.providerId).trim() : '';
+    const candidates = requestedId
+      ? (aiConfig.providers || []).filter((p) => p.id === requestedId && Boolean(p.apiKey?.trim()))
+      : getActiveConfirmedProviders(aiConfig);
+
+    if (candidates.length === 0) {
+      return res.status(400).json({ error: 'No confirmed provider with an API key is available to test.' });
+    }
+
+    let lastError = 'Connection test failed';
+    for (const candidate of candidates) {
+      const models = getProviderModelChain(candidate);
+      for (const modelId of models) {
+        try {
+          const reply = await callSingleAIProvider(
+            { ...candidate, model: modelId },
+            'Reply with OK if you received this test message.',
+            [],
+            'Ping',
+            { jsonMode: false, timeoutMs: 15000 }
+          );
+          const nowIso = new Date().toISOString();
+          const updatedList = (aiConfig.providers || []).map((p) =>
+            p.id === candidate.id ? { ...p, lastError: undefined, lastUsedAt: nowIso } : p
+          );
+          await storage.updateSettings({ aiConfig: { ...aiConfig, providers: updatedList } });
+          return res.json({
+            success: true,
+            providerName: candidate.name,
+            modelUsed: modelId,
+            reply: reply.slice(0, 160)
+          });
+        } catch (err: any) {
+          lastError = `${modelId}: ${err?.message || 'Provider error'}`;
+        }
+      }
+    }
+
+    return res.status(502).json({ error: lastError });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to test AI provider' });
+  }
+});
+
 // GET /api/settings/join-requests - View recorded private channel join requests
 apiRouter.get('/settings/join-requests', authenticate, requirePermission('settings_edit'), async (_req: Request, res: Response) => {
   try {
@@ -4319,9 +4504,12 @@ apiRouter.post('/bots/clone', authenticate, requirePermission('settings_edit'), 
       return res.status(403).json({ error: 'Cloned bot panels are not permitted to clone additional bots.' });
     }
 
-    const { token, owner, ownerId, ownerUsername } = req.body;
+    const { token, owner, ownerId, ownerUsername, botMode } = req.body;
     if (!token || typeof token !== 'string' || !token.trim()) {
       return res.status(400).json({ error: 'Valid Telegram bot token is required' });
+    }
+    if (botMode && botMode !== 'file_bot') {
+      return res.status(400).json({ error: 'Cloned bots only support File Bot mode.' });
     }
     const normalizedMode = 'file_bot';
 
@@ -4484,6 +4672,44 @@ apiRouter.post('/bots/:id/clean-memory', authenticate, requirePermission('settin
     return res.status(500).json({ error: err?.message || 'Failed to clean bot memory' });
   }
 });
+
+// POST & PATCH /api/bots/:id/mode - Dynamically switch bot operational mode ('file_bot' | 'post_bot' | 'image_url_bot')
+const handleBotModeChange = async (req: Request, res: Response) => {
+  try {
+    const targetId = String(req.params.id || '').trim() || 'main';
+    if (!canControlBotTarget(req, targetId)) {
+      return res.status(403).json({ error: 'Not authorized to change mode for this bot instance.' });
+    }
+    const rawMode = String(req.body?.botMode || req.body?.mode || '').trim();
+    if (rawMode !== 'file_bot' && rawMode !== 'post_bot' && rawMode !== 'image_url_bot') {
+      return res.status(400).json({ error: 'Invalid botMode. Must be "file_bot", "post_bot", or "image_url_bot".' });
+    }
+    if (targetId !== 'main' && rawMode !== 'file_bot') {
+      return res.status(400).json({ error: 'Cloned bots only support File Bot mode.' });
+    }
+    const result = await TelegramBotManager.setBotMode(targetId, rawMode);
+    if (!result.ok) {
+      return res.status(400).json({ error: result.error || 'Bot instance not found.' });
+    }
+    invalidateBotInfoCache(targetId);
+    const label =
+      result.botMode === 'post_bot'
+        ? 'Post Bot'
+        : result.botMode === 'image_url_bot'
+          ? 'Image URL Bot'
+          : 'File Bot';
+    return res.json({
+      ok: true,
+      botId: targetId,
+      botMode: result.botMode,
+      message: `Switched bot operational mode to ${label}.`
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to switch bot mode' });
+  }
+};
+apiRouter.post('/bots/:id/mode', authenticate, requirePermission('settings_edit'), handleBotModeChange);
+apiRouter.patch('/bots/:id/mode', authenticate, requirePermission('settings_edit'), handleBotModeChange);
 
 // GET /api/bot/info - Dynamic bot status & profile strictly isolated per activeBotId
 apiRouter.get('/bot/info', async (req: Request, res: Response) => {
@@ -4663,7 +4889,7 @@ apiRouter.get('/bot/info', async (req: Request, res: Response) => {
     ok: isConnected,
     isMain: true,
     botId: 'main',
-    botMode: 'file_bot',
+    botMode: normalizeBotMode(settings?.botMode),
     hasToken: Boolean(token),
     isConnected: isManuallyStopped ? false : isConnected,
     botStatus: isManuallyStopped ? 'stopped' : 'active',

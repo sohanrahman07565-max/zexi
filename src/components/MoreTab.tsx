@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { 
-  AdminUser, MessageTemplate, BotSettings, ModerationDurationPreset, UserReportRecord, FraudKeywordRule, JoinRequestRecord, AllowedChatEntry, KeyPoolRecord, KeyPoolMode, KeyGeneratorCharType, GuestAccountRecord, InlineButtonConfig, InlineButtonActionType, InlineButtonStyle, InlineButtonPlacement, api 
+  AdminUser, MessageTemplate, BotSettings, ModerationDurationPreset, UserReportRecord, FraudKeywordRule, JoinRequestRecord, AllowedChatEntry, KeyPoolRecord, KeyPoolMode, KeyGeneratorCharType, GuestAccountRecord, InlineButtonConfig, InlineButtonActionType, InlineButtonStyle, InlineButtonPlacement, AIProviderType, AIProviderClientConfig, AIConfigResponse, api 
 } from '../lib/api';
 import { toast } from '../lib/toast';
 import { 
@@ -10,7 +10,7 @@ import {
   Megaphone, Image as ImageIcon, Video as VideoIcon, Music, Mic, Pin, Paperclip, Loader2, Radio,
   Flag, Ban, CheckCircle, ShieldAlert, ExternalLink, ShieldCheck,
   Copy, Upload, Bot, VolumeX, Play, Square, RotateCcw, Key, Link2, UserPlus,
-  MousePointerClick, Lock, Search
+  MousePointerClick, Lock, Search, ArrowUp, ArrowDown, Cpu
 } from 'lucide-react';
 import { EmojiStore } from './EmojiStore';
 
@@ -41,7 +41,7 @@ interface MoreTabProps {
   onOpenBotSwitcher?: () => void;
 }
 
-type MoreSubView = 'menu' | 'templates' | 'inline_buttons' | 'admins' | 'settings' | 'sub_force' | 'group_management' | 'webhook' | 'broadcast' | 'emoji' | 'reports' | 'fraud' | 'whitelist' | 'key_generator' | 'guest_accounts';
+type MoreSubView = 'menu' | 'templates' | 'inline_buttons' | 'admins' | 'settings' | 'sub_force' | 'group_management' | 'webhook' | 'broadcast' | 'emoji' | 'reports' | 'fraud' | 'whitelist' | 'key_generator' | 'guest_accounts' | 'ai_management';
 
 export const MoreTab: React.FC<MoreTabProps> = ({
   currentUser,
@@ -159,6 +159,44 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   const [guestActionError, setGuestActionError] = useState<string | null>(null);
   const guestFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // AI Management state
+  const [aiSubTab, setAiSubTab] = useState<'providers' | 'prompt'>('providers');
+  const [aiConfigState, setAiConfigState] = useState<AIConfigResponse>({
+    enabled: true,
+    idleTimeoutMinutes: 3,
+    systemPrompt: '',
+    providers: []
+  });
+  const [aiConfigLoading, setAiConfigLoading] = useState<boolean>(false);
+  const [aiSaving, setAiSaving] = useState<boolean>(false);
+  const [aiTestingId, setAiTestingId] = useState<string | null>(null);
+  const [aiPromptDraft, setAiPromptDraft] = useState<string>('');
+  const [aiIdleMinutesInput, setAiIdleMinutesInput] = useState<number>(3);
+  const [showAIProviderForm, setShowAIProviderForm] = useState<boolean>(false);
+  const [editingAIProviderId, setEditingAIProviderId] = useState<string | null>(null);
+  const [aiFormName, setAiFormName] = useState<string>('');
+  const [aiFormProvider, setAiFormProvider] = useState<AIProviderType>('gemini');
+  const [aiFormModel, setAiFormModel] = useState<string>('gemini-4-hydrogen');
+  const [aiFormFallbackModels, setAiFormFallbackModels] = useState<string>('');
+  const [aiFormApiKey, setAiFormApiKey] = useState<string>('');
+  const [aiFormBaseUrl, setAiFormBaseUrl] = useState<string>('');
+  const [aiFormPriority, setAiFormPriority] = useState<number>(1);
+  const [aiFormConfirmImmediately, setAiFormConfirmImmediately] = useState<boolean>(true);
+  const [aiActionFeedback, setAiActionFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [xkiroFreeModels, setXkiroFreeModels] = useState<string[]>([
+    'qwen/qwen3.8-omni-flash:free',
+    'qwen/qwen3.8-max:free',
+    'qwen/qwen3.8-max-preview:free',
+    'qwen/qwen3.7-max:free',
+    'qwen/qwen3.7-plus:free',
+    'qwen/qwen3.7-flash:free',
+    'qwen/qwen3.6-plus:free'
+  ]);
+  const [xkiroFetchingModels, setXkiroFetchingModels] = useState<boolean>(false);
+  const [aiSttEndpointDraft, setAiSttEndpointDraft] = useState<string>('');
+  const [aiSttKeyDraft, setAiSttKeyDraft] = useState<string>('');
+  const [aiSttModelDraft, setAiSttModelDraft] = useState<string>('whisper-1');
+
 
 
   // Admin Details Popup State & 7-Tap Gesture Trigger
@@ -266,7 +304,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   // Templates state
   const [editingTemplate, setEditingTemplate] = useState<MessageTemplate | null>(null);
   const [templateContent, setTemplateContent] = useState('');
-  const [templateMediaType, setTemplateMediaType] = useState<'none' | 'photo' | 'video'>('none');
+  const [templateMediaType, setTemplateMediaType] = useState<'none' | 'photo' | 'video' | 'audio' | 'user_photo'>('none');
   const [templateMediaUrl, setTemplateMediaUrl] = useState('');
   const [templateSaving, setTemplateSaving] = useState(false);
 
@@ -657,12 +695,268 @@ export const MoreTab: React.FC<MoreTabProps> = ({
       loadGuestAccounts();
     } else if (subView === 'inline_buttons') {
       loadInlineButtons();
+    } else if (subView === 'ai_management' || subView === 'menu') {
+      loadAIConfig();
     }
     // Refresh user count for broadcast
     api.getUsers().then(users => {
       setBroadcastUsersCount(users.length);
     }).catch(() => {});
   }, [subView]);
+
+  const AI_MODEL_DEFAULTS: Record<AIProviderType, string> = {
+    gemini: 'gemini-4-hydrogen',
+    openai: 'gpt-4o-mini',
+    openrouter: 'openai/gpt-4o-mini',
+    groq: 'llama-3.3-70b-versatile',
+    deepseek: 'deepseek-chat',
+    xkiro: 'qwen/qwen3.8-omni-flash:free',
+    custom: 'gpt-4o-mini'
+  };
+
+  const DEFAULT_XKIRO_FALLBACK_PRESET = [
+    'qwen/qwen3.8-max:free',
+    'qwen/qwen3.8-max-preview:free',
+    'qwen/qwen3.7-max:free',
+    'qwen/qwen3.7-flash:free'
+  ];
+
+  const loadAIConfig = async () => {
+    setAiConfigLoading(true);
+    try {
+      const res = await api.getAIConfig();
+      if (res?.config) {
+        setAiConfigState(res.config);
+        setAiPromptDraft(res.config.systemPrompt || '');
+        setAiIdleMinutesInput(Math.max(1, Math.min(120, Number(res.config.idleTimeoutMinutes) || 3)));
+        setAiSttEndpointDraft(res.config.sttEndpoint || '');
+        setAiSttModelDraft(res.config.sttModel || 'whisper-1');
+        setAiSttKeyDraft('');
+      }
+    } catch (err: any) {
+      if (subView === 'ai_management') {
+        toast.error(err?.message || 'Failed to load AI configuration');
+      }
+    } finally {
+      setAiConfigLoading(false);
+    }
+  };
+
+  const saveAIConfigPayload = async (
+    next: Partial<AIConfigResponse> & { sttApiKey?: string; clearSttKey?: boolean },
+    successMsg?: string
+  ): Promise<AIConfigResponse | null> => {
+    setAiSaving(true);
+    setAiActionFeedback(null);
+    try {
+      const payload = {
+        enabled: next.enabled !== undefined ? next.enabled : aiConfigState.enabled,
+        idleTimeoutMinutes:
+          next.idleTimeoutMinutes !== undefined
+            ? Math.max(1, Math.min(120, Math.round(Number(next.idleTimeoutMinutes) || 3)))
+            : aiConfigState.idleTimeoutMinutes,
+        systemPrompt: next.systemPrompt !== undefined ? next.systemPrompt : aiConfigState.systemPrompt,
+        providers: next.providers !== undefined ? next.providers : aiConfigState.providers,
+        ...(next.sttEndpoint !== undefined ? { sttEndpoint: next.sttEndpoint } : {}),
+        ...(next.sttApiKey !== undefined ? { sttApiKey: next.sttApiKey } : {}),
+        ...(next.sttModel !== undefined ? { sttModel: next.sttModel } : {}),
+        ...(next.clearSttKey ? { clearSttKey: true } : {})
+      };
+      const res = await api.updateAIConfig(payload);
+      if (res?.config) {
+        setAiConfigState(res.config);
+        setAiPromptDraft(res.config.systemPrompt || '');
+        setAiIdleMinutesInput(Math.max(1, Math.min(120, Number(res.config.idleTimeoutMinutes) || 3)));
+        setAiSttEndpointDraft(res.config.sttEndpoint || '');
+        setAiSttModelDraft(res.config.sttModel || 'whisper-1');
+        setAiSttKeyDraft('');
+        if (successMsg) {
+          toast.success(successMsg);
+          setAiActionFeedback({ type: 'success', text: successMsg });
+        }
+        onRefreshSettings();
+        return res.config;
+      }
+      return null;
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to save AI configuration';
+      toast.error(msg);
+      setAiActionFeedback({ type: 'error', text: msg });
+      return null;
+    } finally {
+      setAiSaving(false);
+    }
+  };
+
+  const handleOpenAddAIProvider = () => {
+    const nextPriority = (aiConfigState.providers || []).length + 1;
+    setEditingAIProviderId(null);
+    setAiFormName('');
+    setAiFormProvider('xkiro');
+    setAiFormModel(AI_MODEL_DEFAULTS.xkiro);
+    setAiFormFallbackModels(DEFAULT_XKIRO_FALLBACK_PRESET.join(', '));
+    setAiFormApiKey('');
+    setAiFormBaseUrl('');
+    setAiFormPriority(nextPriority);
+    setAiFormConfirmImmediately(true);
+    setAiActionFeedback(null);
+    setShowAIProviderForm(true);
+  };
+
+  const handleStartEditAIProvider = (p: AIProviderClientConfig) => {
+    setEditingAIProviderId(p.id);
+    setAiFormName(p.name || '');
+    setAiFormProvider(p.provider || 'gemini');
+    setAiFormModel(p.model || AI_MODEL_DEFAULTS[p.provider || 'gemini']);
+    setAiFormFallbackModels(Array.isArray(p.fallbackModels) ? p.fallbackModels.join(', ') : '');
+    setAiFormApiKey('');
+    setAiFormBaseUrl(p.baseUrl || '');
+    setAiFormPriority(Number(p.priority) || 1);
+    setAiFormConfirmImmediately(Boolean(p.confirmed));
+    setAiActionFeedback(null);
+    setShowAIProviderForm(true);
+  };
+
+  const handleFetchXkiroModels = async () => {
+    setXkiroFetchingModels(true);
+    try {
+      const res = await api.fetchXkiroModels({
+        apiKey: aiFormApiKey.trim() || undefined,
+        providerId: editingAIProviderId || undefined
+      });
+      if (Array.isArray(res.freeModels) && res.freeModels.length > 0) {
+        setXkiroFreeModels(res.freeModels);
+        toast.success(`Loaded ${res.freeModels.length} free Xkiro models (${res.source})`);
+      } else {
+        toast.info('Using preset Xkiro free models');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to sync Xkiro models');
+    } finally {
+      setXkiroFetchingModels(false);
+    }
+  };
+
+  const handleToggleFallbackModelChip = (modelId: string) => {
+    const currentList = aiFormFallbackModels
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (aiFormModel.trim() === modelId) return;
+    const exists = currentList.includes(modelId);
+    const updated = exists
+      ? currentList.filter((m) => m !== modelId)
+      : [...currentList, modelId];
+    setAiFormFallbackModels(updated.join(', '));
+  };
+
+  const handleSaveAIProviderForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = aiFormName.trim() || (aiFormProvider === 'xkiro' ? 'Xkiro AI' : `${aiFormProvider.toUpperCase()} Key`);
+    const cleanModel = aiFormModel.trim() || AI_MODEL_DEFAULTS[aiFormProvider];
+    const cleanKey = aiFormApiKey.trim();
+    const parsedFallbacks = Array.from(
+      new Set(
+        aiFormFallbackModels
+          .split(/[\n,]+/)
+          .map((m) => m.trim())
+          .filter((m) => m.length > 0 && m !== cleanModel)
+      )
+    );
+    const existing = editingAIProviderId
+      ? (aiConfigState.providers || []).find((p) => p.id === editingAIProviderId)
+      : undefined;
+
+    if (!existing && !cleanKey) {
+      toast.error('Please enter an API key for the new AI provider');
+      return;
+    }
+
+    const updatedItem: AIProviderClientConfig = {
+      id: existing ? existing.id : `ai_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      name: cleanName,
+      provider: aiFormProvider,
+      model: cleanModel,
+      fallbackModels: parsedFallbacks,
+      ...(cleanKey ? { apiKey: cleanKey } : {}),
+      baseUrl: aiFormBaseUrl.trim() || undefined,
+      enabled: existing ? existing.enabled : true,
+      confirmed: aiFormConfirmImmediately,
+      priority: Math.max(1, Math.round(Number(aiFormPriority) || 1))
+    };
+
+    const nextList = existing
+      ? (aiConfigState.providers || []).map((p) => (p.id === existing.id ? updatedItem : p))
+      : [...(aiConfigState.providers || []), updatedItem];
+
+    const saved = await saveAIConfigPayload(
+      { providers: nextList },
+      existing ? 'AI provider updated' : 'AI provider added'
+    );
+    if (saved) {
+      setShowAIProviderForm(false);
+      setEditingAIProviderId(null);
+      setAiFormApiKey('');
+    }
+  };
+
+  const handleConfirmToggleAIProvider = async (provider: AIProviderClientConfig) => {
+    const nextConfirmed = !provider.confirmed;
+    const nextList = (aiConfigState.providers || []).map((p) =>
+      p.id === provider.id
+        ? { ...p, confirmed: nextConfirmed, ...(nextConfirmed ? { enabled: true } : {}) }
+        : p
+    );
+    await saveAIConfigPayload(
+      { providers: nextList },
+      nextConfirmed ? `${provider.name} confirmed & activated` : `${provider.name} set to unconfirmed`
+    );
+  };
+
+  const handleEnableToggleAIProvider = async (provider: AIProviderClientConfig) => {
+    const nextEnabled = !provider.enabled;
+    const nextList = (aiConfigState.providers || []).map((p) =>
+      p.id === provider.id ? { ...p, enabled: nextEnabled } : p
+    );
+    await saveAIConfigPayload(
+      { providers: nextList },
+      nextEnabled ? `${provider.name} enabled` : `${provider.name} paused`
+    );
+  };
+
+  const handleDeleteAIProvider = async (providerId: string) => {
+    const nextList = (aiConfigState.providers || []).filter((p) => p.id !== providerId);
+    await saveAIConfigPayload({ providers: nextList }, 'AI provider removed');
+  };
+
+  const handleMoveAIProvider = async (index: number, direction: -1 | 1) => {
+    const list = [...(aiConfigState.providers || [])].sort((a, b) => (a.priority || 1) - (b.priority || 1));
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= list.length) return;
+    const [moved] = list.splice(index, 1);
+    list.splice(targetIdx, 0, moved);
+    const reindexed = list.map((p, idx) => ({ ...p, priority: idx + 1 }));
+    await saveAIConfigPayload({ providers: reindexed }, 'Failover order updated');
+  };
+
+  const handleTestAIProvider = async (providerId?: string) => {
+    setAiTestingId(providerId || 'all');
+    setAiActionFeedback(null);
+    try {
+      const res = await api.testAIProvider(providerId);
+      const modelTag = res.modelUsed ? ` [${res.modelUsed}]` : '';
+      const msg = `${res.providerName || 'Provider'}${modelTag} responded: ${res.reply || 'OK'}`;
+      toast.success(msg);
+      setAiActionFeedback({ type: 'success', text: msg });
+      loadAIConfig();
+    } catch (err: any) {
+      const msg = err?.message || 'AI provider test failed';
+      toast.error(msg);
+      setAiActionFeedback({ type: 'error', text: msg });
+    } finally {
+      setAiTestingId(null);
+    }
+  };
 
   const loadBotRuntimeStatus = async () => {
     try {
@@ -1271,29 +1565,44 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   ): { customEmojiId: string; strippedText: string } | null => {
     const str = String(raw || '');
     if (!str) return null;
-    const pairMatch = str.match(
-      /<tg-emoji\b[^>]*\bemoji-id\s*=\s*(?:["']|&quot;|&#39;)?(\d{5,30})(?:["']|&quot;|&#39;)?[^>]*>([\s\S]*?)<\/tg-emoji>/i
+    const tagMatches = Array.from(
+      str.matchAll(
+        /(?:<|&lt;)tg-emoji\b[^>]*\bemoji-id\s*=\s*(?:["']|&quot;|&#39;)?(\d{5,30})(?:["']|&quot;|&#39;)?[^>]*(?:>|&gt;)(?:([\s\S]*?)(?:<\/tg-emoji>|&lt;\/tg-emoji&gt;))?/gi
+      )
     );
-    const singleMatch = pairMatch
-      ? null
-      : str.match(
-          /<tg-emoji\b[^>]*\bemoji-id\s*=\s*(?:["']|&quot;|&#39;)?(\d{5,30})(?:["']|&quot;|&#39;)?[^>]*>/i
-        );
-    const match = pairMatch || singleMatch;
-    if (!match?.[1]) return null;
+    const validMatches = tagMatches.filter((m) => /^\d{5,30}$/.test(String(m[1] || '').trim()));
+    if (validMatches.length === 0) return null;
 
     const stripAllTags = (input: string) =>
       input
         .replace(/<tg-emoji\b[^>]*>([\s\S]*?)<\/tg-emoji>/gi, '$1')
+        .replace(/&lt;tg-emoji\b[\s\S]*?&gt;([\s\S]*?)&lt;\/tg-emoji&gt;/gi, '$1')
         .replace(/<\/?tg-emoji\b[^>]*>/gi, '')
+        .replace(/&lt;\/?tg-emoji\b[\s\S]*?&gt;/gi, '')
         .replace(/\s{2,}/g, ' ')
         .trim();
 
-    const withoutMatched = stripAllTags(str.replace(match[0], ''));
-    const fallback = stripAllTags(str);
+    const cleanAll = stripAllTags(str);
+    const emojiClusterRe =
+      /(?:[#*0-9]\uFE0F?\u20E3|[\u{1F1E6}-\u{1F1FF}]{2}|(?:[\u2600-\u27BF]|\p{Extended_Pictographic})(?:\uFE0F|\uFE0E)?(?:\u200D(?:[\u2600-\u27BF]|\p{Extended_Pictographic})(?:\uFE0F|\uFE0E)?)*)/gu;
+    const totalEmojiClusters = (cleanAll.match(emojiClusterRe) || []).length;
+    const firstMatch = validMatches[0];
+    const firstIdx = typeof firstMatch.index === 'number' ? firstMatch.index : -1;
+    const rawBeforeFirst = firstIdx > 0 ? stripAllTags(str.slice(0, firstIdx)) : '';
+    const isSingleLeading =
+      validMatches.length === 1 &&
+      rawBeforeFirst.length === 0 &&
+      totalEmojiClusters <= 1;
+
+    let strippedText = cleanAll;
+    if (isSingleLeading) {
+      const withoutFirst = stripAllTags(str.replace(firstMatch[0], ''));
+      if (withoutFirst) strippedText = withoutFirst;
+    }
+
     return {
-      customEmojiId: match[1].trim(),
-      strippedText: withoutMatched || fallback
+      customEmojiId: String(firstMatch[1]).trim(),
+      strippedText: strippedText || cleanAll
     };
   };
 
@@ -2041,27 +2350,46 @@ export const MoreTab: React.FC<MoreTabProps> = ({
             <div className="p-3.5 rounded-2xl bg-[#0f0f18] border border-zinc-800 space-y-2.5">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-semibold text-white">Attached Media Header</label>
-                <span className="text-[10px] text-zinc-400">Optional Photo or Video</span>
+                <span className="text-[10px] text-zinc-400">
+                  {editingTemplate.key === 'START_MESSAGE' ? 'Photo, Video, Audio, or User Photo' : 'Optional Photo or Video'}
+                </span>
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5">
-                {(['none', 'photo', 'video'] as const).map((m) => (
+              <div className={`grid gap-1.5 ${editingTemplate.key === 'START_MESSAGE' ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-3'}`}>
+                {(editingTemplate.key === 'START_MESSAGE'
+                  ? (['none', 'photo', 'video', 'audio', 'user_photo'] as const)
+                  : (['none', 'photo', 'video'] as const)
+                ).map((m) => (
                   <button
                     key={m}
                     type="button"
                     onClick={() => setTemplateMediaType(m)}
-                    className={`min-w-0 py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-semibold capitalize border transition-all cursor-pointer truncate ${
+                    className={`min-w-0 py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-semibold border transition-all cursor-pointer truncate ${
                       templateMediaType === m
                         ? 'bg-blue-600/20 text-sky-300 border-blue-500/60 shadow-sm'
                         : 'bg-zinc-950 text-zinc-400 border-zinc-800 hover:text-white'
                     }`}
                   >
-                    {m === 'none' ? 'None' : m === 'photo' ? '📸 Photo' : '🎥 Video'}
+                    {m === 'none'
+                      ? 'None'
+                      : m === 'photo'
+                      ? '📸 Photo'
+                      : m === 'video'
+                      ? '🎥 Video'
+                      : m === 'audio'
+                      ? '🎵 Audio'
+                      : '👤 User Photo'}
                   </button>
                 ))}
               </div>
 
-              {templateMediaType !== 'none' && (
+              {templateMediaType === 'user_photo' && editingTemplate.key === 'START_MESSAGE' && (
+                <div className="p-2.5 rounded-xl bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200">
+                  Fetches and sends the user&apos;s own Telegram profile photo automatically on normal <code>/start</code> (falls back cleanly to text if they have none).
+                </div>
+              )}
+
+              {templateMediaType !== 'none' && templateMediaType !== 'user_photo' && (
                 <div className="space-y-2 pt-1">
                   <input
                     type="text"
@@ -2070,6 +2398,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                     placeholder={
                       templateMediaType === 'photo'
                         ? 'https://example.com/banner.jpg, Telegram file_id, or upload'
+                        : templateMediaType === 'audio'
+                        ? 'https://example.com/audio.mp3, Telegram file_id, or upload'
                         : 'https://example.com/video.mp4, Telegram file_id, or upload'
                     }
                     className="w-full bg-zinc-950 border border-zinc-700/80 rounded-xl py-2 px-3 text-xs text-white font-mono placeholder:text-zinc-600 focus:outline-none focus:border-red-500 focus:ring-1 focus:ring-red-500/40"
@@ -2077,10 +2407,10 @@ export const MoreTab: React.FC<MoreTabProps> = ({
 
                   <div className="flex items-center gap-2">
                     <label className="flex-1 py-2 px-3 rounded-xl border border-dashed border-red-500/40 hover:border-red-400 bg-red-500/10 hover:bg-red-500/15 flex items-center justify-center gap-1.5 cursor-pointer text-xs text-red-300 font-semibold transition-all">
-                      <span>📁 Choose {templateMediaType === 'photo' ? 'Photo' : 'Video'} from Device</span>
+                      <span>📁 Choose {templateMediaType === 'photo' ? 'Photo' : templateMediaType === 'audio' ? 'Audio' : 'Video'} from Device</span>
                       <input
                         type="file"
-                        accept={templateMediaType === 'photo' ? 'image/*' : 'video/*'}
+                        accept={templateMediaType === 'photo' ? 'image/*' : templateMediaType === 'audio' ? 'audio/*' : 'video/*'}
                         className="hidden"
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
@@ -2398,6 +2728,32 @@ export const MoreTab: React.FC<MoreTabProps> = ({
         return { ...prev, requiredChannels: reverted };
       });
       toast.error(err.message || 'Failed to toggle channel status');
+    }
+  };
+
+  const handleToggleChannelAutoApprove = async (channelId: string, currentAutoApprove: boolean) => {
+    const nextAutoApprove = !currentAutoApprove;
+    setBotSettings((prev: any) => {
+      const existing = Array.isArray(prev.requiredChannels) ? prev.requiredChannels : [];
+      const updated = existing.map((c: any) =>
+        c.id === channelId ? { ...c, autoApprove: nextAutoApprove } : c
+      );
+      return { ...prev, requiredChannels: updated };
+    });
+
+    try {
+      await api.toggleChannelAutoApprove(channelId, nextAutoApprove);
+      onRefreshSettings();
+      toast.success(nextAutoApprove ? 'Auto Approval ON for this channel' : 'Auto Approval OFF (Request Only mode)');
+    } catch (err: any) {
+      setBotSettings((prev: any) => {
+        const existing = Array.isArray(prev.requiredChannels) ? prev.requiredChannels : [];
+        const reverted = existing.map((c: any) =>
+          c.id === channelId ? { ...c, autoApprove: currentAutoApprove } : c
+        );
+        return { ...prev, requiredChannels: reverted };
+      });
+      toast.error(err.message || 'Failed to toggle channel auto approval');
     }
   };
 
@@ -3047,6 +3403,33 @@ export const MoreTab: React.FC<MoreTabProps> = ({
             </div>
             <ChevronRight className="w-4 h-4 text-white/50 shrink-0" />
           </button>
+
+          {/* AI Management */}
+          <button
+            onClick={() => setSubView('ai_management')}
+            className="more-menu-item tap w-full p-3.5 sm:p-4 flex items-center justify-between gap-2.5 hover:bg-white/[0.06] text-left transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="lg-tile shrink-0" style={{ background: 'color-mix(in srgb, #8b5cf6 24%, rgba(255,255,255,.06))' }}>
+                <Sparkles className="w-4 h-4 text-violet-300" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
+                  <span>AI Management</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold tabular-nums border ${
+                      aiConfigState.enabled && (aiConfigState.providers || []).some((p) => p.enabled && p.confirmed && p.hasKey)
+                        ? 'bg-violet-500/20 text-violet-200 border-violet-400/30'
+                        : 'bg-white/10 text-white/70 border-white/15'
+                    }`}
+                  >
+                    {(aiConfigState.providers || []).filter((p) => p.enabled && p.confirmed && p.hasKey).length} Active
+                  </span>
+                </div>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-white/50 shrink-0" />
+          </button>
         </div>
 
         {/* Logout */}
@@ -3114,9 +3497,15 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-500/20 text-sky-300 border border-red-500/30">
                       /start Command
                     </span>
-                    {startTemplate.mediaType && startTemplate.mediaType !== 'none' && startTemplate.mediaUrl && (
+                    {startTemplate.mediaType && startTemplate.mediaType !== 'none' && (startTemplate.mediaType === 'user_photo' || startTemplate.mediaUrl) && (
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-800 text-zinc-200 border border-zinc-700">
-                        {startTemplate.mediaType === 'video' ? '🎥 Video' : '📸 Photo'}
+                        {startTemplate.mediaType === 'video'
+                          ? '🎥 Video'
+                          : startTemplate.mediaType === 'audio'
+                          ? '🎵 Audio'
+                          : startTemplate.mediaType === 'user_photo'
+                          ? '👤 User Photo'
+                          : '📸 Photo'}
                       </span>
                     )}
                   </div>
@@ -4926,6 +5315,10 @@ export const MoreTab: React.FC<MoreTabProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 items-start">
                 {requiredList.map((ch: any) => {
                   const isChanActive = ch.enabled !== false;
+                  const isAutoApprove =
+                    typeof ch.autoApprove === 'boolean'
+                      ? ch.autoApprove
+                      : (botSettings.forceJoinMode !== 'request_only' && botSettings.autoApproveJoinRequests !== false);
                   const isAuto = ch.isAutoDetected !== false;
                   const channelType = ch.type || (String(ch.chatId).startsWith('-100') ? 'channel' : 'supergroup');
                   const allowedByWhitelist = isChanAllowed(ch);
@@ -4961,6 +5354,14 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                               : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
                           }`}>
                             {isChanActive ? 'Active' : 'Off'}
+                          </span>
+
+                          <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded ${
+                            isAutoApprove
+                              ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+                              : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                          }`}>
+                            {isAutoApprove ? 'Auto Approval: ON' : 'Request Only'}
                           </span>
 
                           {chatWhitelistEnabled && (
@@ -5005,7 +5406,23 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0 ml-auto">
+                      <div className="flex items-center gap-2.5 shrink-0 ml-auto">
+                        <label
+                          className="inline-flex items-center gap-1.5 cursor-pointer select-none px-2 py-1 rounded-lg bg-zinc-900 border border-zinc-800"
+                          title={isAutoApprove ? 'Auto Approval ON (Click for Request Only)' : 'Auto Approval OFF (Click to enable Auto Approval)'}
+                        >
+                          <span className="text-[9px] font-semibold text-zinc-300">Auto Approval</span>
+                          <span className="relative inline-flex items-center">
+                            <input
+                              type="checkbox"
+                              checked={isAutoApprove}
+                              onChange={() => handleToggleChannelAutoApprove(ch.id, isAutoApprove)}
+                              className="sr-only peer"
+                            />
+                            <div className="w-7 h-3.5 bg-zinc-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-2.5 after:w-2.5 after:transition-all peer-checked:bg-sky-500"></div>
+                          </span>
+                        </label>
+
                         <label className="relative inline-flex items-center cursor-pointer" title={isChanActive ? "Turn OFF" : "Turn ON"}>
                           <input
                             type="checkbox"
@@ -8743,6 +9160,700 @@ export const MoreTab: React.FC<MoreTabProps> = ({
             </div>
           )}
         </div>
+      </div>
+    );
+  }
+
+  // -------------------------------------------------------------
+  // SUB-VIEW: AI MANAGEMENT (All AI Management + AI Instruction / Prompt)
+  // -------------------------------------------------------------
+  if (subView === 'ai_management') {
+    const sortedProviders = [...(aiConfigState.providers || [])].sort(
+      (a, b) => (a.priority || 1) - (b.priority || 1)
+    );
+    const activeReadyCount = sortedProviders.filter(
+      (p) => p.enabled && p.confirmed && (p.hasKey || p.apiKeyMasked)
+    ).length;
+
+    return (
+      <div className="space-y-4 pb-28 md:pb-8">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            {renderSubViewBackButton('menu', 'Back to More')}
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-white flex items-center gap-2 truncate">
+                <Sparkles className="w-4 h-4 text-violet-400 shrink-0" />
+                <span>AI Management</span>
+              </h2>
+              <p className="text-[11px] text-zinc-400">
+                Multi-provider failover, /ai session timeout &amp; custom AI instructions
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => loadAIConfig()}
+            disabled={aiConfigLoading}
+            className="glass tap px-3 py-1.5 rounded-xl text-xs font-semibold text-white/80 hover:text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${aiConfigLoading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        {/* Sub-Tabs + Master Switch */}
+        <div className="glass rounded-2xl p-3 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-zinc-950/80 border border-white/10 w-fit">
+            <button
+              type="button"
+              onClick={() => setAiSubTab('providers')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                aiSubTab === 'providers'
+                  ? 'bg-violet-500 text-white'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Cpu className="w-3.5 h-3.5" />
+              <span>All AI Management</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAiSubTab('prompt')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                aiSubTab === 'prompt'
+                  ? 'bg-violet-500 text-white'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span>AI Instruction / AI Prompt</span>
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between sm:justify-end gap-3">
+            <div className="text-right">
+              <div className="text-xs font-bold text-white">AI Agent (/ai)</div>
+              <div className="text-[10px] text-zinc-400">
+                {activeReadyCount} confirmed {activeReadyCount === 1 ? 'key' : 'keys'} ready
+              </div>
+            </div>
+            <label className="relative inline-flex items-center cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={aiConfigState.enabled !== false}
+                disabled={aiSaving}
+                onChange={() =>
+                  saveAIConfigPayload(
+                    { enabled: aiConfigState.enabled === false },
+                    aiConfigState.enabled === false ? 'AI Agent enabled' : 'AI Agent disabled'
+                  )
+                }
+                className="sr-only peer"
+              />
+              <div className="w-10 h-5 bg-zinc-800 rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-violet-500"></div>
+            </label>
+          </div>
+        </div>
+
+        {aiActionFeedback && (
+          <div
+            className={`rounded-xl px-3.5 py-2.5 text-xs border flex items-center justify-between gap-2 ${
+              aiActionFeedback.type === 'success'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+            }`}
+          >
+            <span>{aiActionFeedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setAiActionFeedback(null)}
+              className="text-current/70 hover:text-current cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {aiSubTab === 'providers' ? (
+          <div className="space-y-4">
+            {/* Idle Auto-Off Card */}
+            <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-400/25 shrink-0">
+                    <Clock className="w-4 h-4 text-amber-300" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-white">Idle Auto-Off Timeout</div>
+                    <div className="text-[11px] text-zinc-400">
+                      Automatically turns off a user&apos;s /ai session after inactivity. Users send /ai again to re-enable.
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  {[1, 2, 3, 5, 10].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => setAiIdleMinutesInput(mins)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border cursor-pointer ${
+                        aiIdleMinutesInput === mins
+                          ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                          : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {mins}m
+                    </button>
+                  ))}
+                  <input
+                    type="number"
+                    min={1}
+                    max={120}
+                    value={aiIdleMinutesInput}
+                    onChange={(e) =>
+                      setAiIdleMinutesInput(Math.max(1, Math.min(120, Number(e.target.value) || 1)))
+                    }
+                    className="w-16 px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-white text-center focus:outline-none focus:border-violet-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={aiSaving}
+                    onClick={() =>
+                      saveAIConfigPayload(
+                        { idleTimeoutMinutes: aiIdleMinutesInput },
+                        `Idle auto-off set to ${aiIdleMinutesInput} min`
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Optional Voice / Speech-to-Text Bridge Card */}
+            <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
+              <div className="flex items-start justify-between gap-2 flex-wrap">
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-xl bg-sky-500/15 border border-sky-400/25 shrink-0">
+                    <Mic className="w-4 h-4 text-sky-300" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-white">Voice &amp; Audio Transcription Bridge</div>
+                    <div className="text-[11px] text-zinc-400">
+                      Automatically transcribes /ai voice/audio messages via configured Whisper/STT endpoint, Groq, OpenAI, or Gemini keys.
+                    </div>
+                  </div>
+                </div>
+                {aiConfigState.hasSttKey && (
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/25 text-[10px] font-mono text-emerald-300">
+                    Key: {aiConfigState.sttApiKeyMasked || '••••'}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  type="url"
+                  value={aiSttEndpointDraft}
+                  onChange={(e) => setAiSttEndpointDraft(e.target.value)}
+                  placeholder="Optional HTTPS STT URL (e.g. .../v1/audio/transcriptions)"
+                  className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-sky-400"
+                />
+                <input
+                  type="password"
+                  value={aiSttKeyDraft}
+                  onChange={(e) => setAiSttKeyDraft(e.target.value)}
+                  placeholder={aiConfigState.hasSttKey ? 'Leave blank to keep STT key' : 'Optional STT API Key'}
+                  className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-sky-400"
+                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={aiSttModelDraft}
+                    onChange={(e) => setAiSttModelDraft(e.target.value)}
+                    placeholder="whisper-1"
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-sky-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={aiSaving}
+                    onClick={() =>
+                      saveAIConfigPayload(
+                        {
+                          sttEndpoint: aiSttEndpointDraft.trim(),
+                          sttModel: aiSttModelDraft.trim() || 'whisper-1',
+                          ...(aiSttKeyDraft.trim() ? { sttApiKey: aiSttKeyDraft.trim() } : {})
+                        },
+                        'Voice transcription settings saved'
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-zinc-950 text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Providers Toolbar */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                  Configured AI Keys &amp; Failover Order ({sortedProviders.length})
+                </h3>
+                <p className="text-[11px] text-zinc-500">
+                  Confirmed &amp; enabled providers run in priority order with automatic failover on rate limits or errors.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {activeReadyCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleTestAIProvider()}
+                    disabled={aiTestingId !== null}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {aiTestingId === 'all' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5" />
+                    )}
+                    <span>Test Failover</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleOpenAddAIProvider}
+                  className="px-3 py-1.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add AI Key</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Add / Edit Provider Form */}
+            {showAIProviderForm && (
+              <form
+                onSubmit={handleSaveAIProviderForm}
+                className="glass rounded-2xl p-4 border border-violet-400/30 space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold text-white flex items-center gap-2">
+                    <Key className="w-3.5 h-3.5 text-violet-300" />
+                    <span>{editingAIProviderId ? 'Edit AI Provider' : 'Add AI Provider Key'}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAIProviderForm(false);
+                      setEditingAIProviderId(null);
+                    }}
+                    className="text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                      Label / Name
+                    </label>
+                    <input
+                      type="text"
+                      value={aiFormName}
+                      onChange={(e) => setAiFormName(e.target.value)}
+                      placeholder="e.g. Primary Gemini Key"
+                      className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-violet-400"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                      Provider
+                    </label>
+                    <select
+                      value={aiFormProvider}
+                      onChange={(e) => {
+                        const nextP = e.target.value as AIProviderType;
+                        setAiFormProvider(nextP);
+                        setAiFormModel(AI_MODEL_DEFAULTS[nextP]);
+                        if (nextP === 'xkiro') {
+                          setAiFormFallbackModels(DEFAULT_XKIRO_FALLBACK_PRESET.join(', '));
+                        } else if (aiFormProvider === 'xkiro') {
+                          setAiFormFallbackModels('');
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-violet-400"
+                    >
+                      <option value="xkiro">Xkiro AI (xkiro.com)</option>
+                      <option value="gemini">Google Gemini</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="openrouter">OpenRouter</option>
+                      <option value="groq">Groq</option>
+                      <option value="deepseek">DeepSeek</option>
+                      <option value="custom">Custom OpenAI-Compatible</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                      Primary Model ID
+                    </label>
+                    <input
+                      type="text"
+                      value={aiFormModel}
+                      onChange={(e) => setAiFormModel(e.target.value)}
+                      placeholder={AI_MODEL_DEFAULTS[aiFormProvider]}
+                      className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                      Priority Order (1 = First)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={99}
+                      value={aiFormPriority}
+                      onChange={(e) => setAiFormPriority(Math.max(1, Number(e.target.value) || 1))}
+                      className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
+                    />
+                  </div>
+
+                  <div className={aiFormProvider === 'custom' ? '' : 'sm:col-span-2'}>
+                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                      API Key
+                    </label>
+                    <input
+                      type="password"
+                      value={aiFormApiKey}
+                      onChange={(e) => setAiFormApiKey(e.target.value)}
+                      placeholder={
+                        editingAIProviderId
+                          ? 'Leave blank to keep existing API key'
+                          : aiFormProvider === 'xkiro'
+                          ? 'Paste your Xkiro AI API key'
+                          : 'Paste provider API key'
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
+                    />
+                  </div>
+
+                  {aiFormProvider === 'custom' && (
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                        HTTPS Endpoint URL
+                      </label>
+                      <input
+                        type="url"
+                        value={aiFormBaseUrl}
+                        onChange={(e) => setAiFormBaseUrl(e.target.value)}
+                        placeholder="https://api.example.com/v1/chat/completions"
+                        className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
+                      />
+                    </div>
+                  )}
+
+                  {aiFormProvider === 'xkiro' && (
+                    <div className="sm:col-span-2 rounded-xl bg-zinc-950/70 border border-violet-400/20 p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="text-[11px] font-bold text-violet-200">
+                          Xkiro Free Models (:free) — Click Primary or Toggle Fallback
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleFetchXkiroModels}
+                          disabled={xkiroFetchingModels}
+                          className="px-2.5 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/30 text-[10px] font-bold text-violet-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${xkiroFetchingModels ? 'animate-spin' : ''}`} />
+                          <span>Sync Xkiro Free Models</span>
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                        {xkiroFreeModels.slice(0, 20).map((mId) => {
+                          const isPrimary = aiFormModel.trim() === mId;
+                          const isFallback = aiFormFallbackModels
+                            .split(/[\n,]+/)
+                            .map((s) => s.trim())
+                            .includes(mId);
+                          return (
+                            <div
+                              key={mId}
+                              className={`inline-flex items-center rounded-lg border text-[10px] font-mono overflow-hidden ${
+                                isPrimary
+                                  ? 'bg-violet-500/25 border-violet-400 text-white'
+                                  : isFallback
+                                  ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                                  : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setAiFormModel(mId)}
+                                title="Set as Primary Model"
+                                className="px-2 py-1 hover:bg-white/10 cursor-pointer"
+                              >
+                                {isPrimary ? `★ ${mId}` : mId}
+                              </button>
+                              {!isPrimary && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleFallbackModelChip(mId)}
+                                  title={isFallback ? 'Remove from Fallback Models' : 'Add to Fallback Models'}
+                                  className="px-1.5 py-1 border-l border-white/10 hover:bg-white/10 font-bold cursor-pointer"
+                                >
+                                  {isFallback ? '✓' : '+'}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                      Fallback Models (comma or newline separated — auto failover before next key)
+                    </label>
+                    <input
+                      type="text"
+                      value={aiFormFallbackModels}
+                      onChange={(e) => setAiFormFallbackModels(e.target.value)}
+                      placeholder={
+                        aiFormProvider === 'xkiro'
+                          ? 'qwen/qwen3.8-max:free, qwen/qwen3.8-max-preview:free'
+                          : 'Optional backup model IDs for this key'
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={aiFormConfirmImmediately}
+                    onChange={(e) => setAiFormConfirmImmediately(e.target.checked)}
+                    className="rounded border-zinc-700 bg-zinc-950 text-violet-500"
+                  />
+                  <span>Confirm and activate this key immediately for /ai responses</span>
+                </label>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAIProviderForm(false);
+                      setEditingAIProviderId(null);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={aiSaving}
+                    className="px-4 py-1.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {aiSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                    <span>{editingAIProviderId ? 'Save Changes' : 'Save & Confirm'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Providers List */}
+            {sortedProviders.length === 0 ? (
+              <div className="glass rounded-2xl p-8 border border-white/10 text-center space-y-2">
+                <Sparkles className="w-6 h-6 text-violet-300 mx-auto opacity-80" />
+                <div className="text-xs font-bold text-white">No AI Keys Configured Yet</div>
+                <div className="text-[11px] text-zinc-400">
+                  Add one or more AI keys and confirm them to enable /ai mode with automatic failover.
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {sortedProviders.map((provider, idx) => (
+                  <div
+                    key={provider.id}
+                    className="glass rounded-2xl p-3.5 border border-white/10 space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-3 flex-wrap">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="px-1.5 py-0.5 rounded-md bg-white/10 text-white/80 text-[10px] font-mono font-bold">
+                            #{idx + 1}
+                          </span>
+                          <span className="text-xs font-bold text-white truncate">{provider.name}</span>
+                          <span className="px-2 py-0.5 rounded-md bg-violet-500/20 text-violet-200 border border-violet-400/25 text-[10px] font-mono uppercase">
+                            {provider.provider}
+                          </span>
+                          {provider.confirmed ? (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 text-[10px] font-bold flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>Confirmed</span>
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-400/25 text-[10px] font-bold">
+                              Unconfirmed
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-zinc-400 font-mono flex items-center gap-3 flex-wrap">
+                          <span>Model: {provider.model}</span>
+                          {Array.isArray(provider.fallbackModels) && provider.fallbackModels.length > 0 && (
+                            <span className="text-emerald-300/90">
+                              Fallbacks: {provider.fallbackModels.length}
+                            </span>
+                          )}
+                          <span>Key: {provider.apiKeyMasked || (provider.hasKey ? '••••' : 'None')}</span>
+                        </div>
+                        {provider.lastError && (
+                          <div className="text-[10px] text-rose-300 font-mono truncate">
+                            Last error: {provider.lastError}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => handleMoveAIProvider(idx, -1)}
+                          disabled={idx === 0 || aiSaving}
+                          aria-label="Move priority up"
+                          className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleMoveAIProvider(idx, 1)}
+                          disabled={idx === sortedProviders.length - 1 || aiSaving}
+                          aria-label="Move priority down"
+                          className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleTestAIProvider(provider.id)}
+                          disabled={aiTestingId !== null || !provider.hasKey}
+                          className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 border border-sky-400/25 text-sky-200 text-[11px] font-bold hover:bg-sky-500/25 cursor-pointer disabled:opacity-40 flex items-center gap-1"
+                        >
+                          {aiTestingId === provider.id ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Play className="w-3 h-3" />
+                          )}
+                          <span>Test</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmToggleAIProvider(provider)}
+                          disabled={aiSaving}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer disabled:opacity-40 ${
+                            provider.confirmed
+                              ? 'bg-emerald-500/20 border-emerald-400/30 text-emerald-200 hover:bg-emerald-500/30'
+                              : 'bg-amber-500/20 border-amber-400/30 text-amber-200 hover:bg-amber-500/30'
+                          }`}
+                        >
+                          {provider.confirmed ? 'Activated' : 'Confirm'}
+                        </button>
+
+                        <label className="relative inline-flex items-center cursor-pointer mx-1">
+                          <input
+                            type="checkbox"
+                            checked={provider.enabled !== false}
+                            disabled={aiSaving}
+                            onChange={() => handleEnableToggleAIProvider(provider)}
+                            className="sr-only peer"
+                          />
+                          <div className="w-8 h-4.5 bg-zinc-800 rounded-full peer peer-checked:after:translate-x-3.5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-3.5 after:w-3.5 after:transition-all peer-checked:bg-emerald-500"></div>
+                        </label>
+
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditAIProvider(provider)}
+                          aria-label={`Edit ${provider.name}`}
+                          className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAIProvider(provider.id)}
+                          disabled={aiSaving}
+                          aria-label={`Delete ${provider.name}`}
+                          className="p-1.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-400 hover:bg-rose-500/20 cursor-pointer disabled:opacity-40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          /* AI Instruction / AI Prompt Tab */
+          <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-xs font-bold text-white">AI Instruction / AI Prompt</h3>
+                <p className="text-[11px] text-zinc-400">
+                  Custom system instructions applied to every /ai conversation across all failover providers.
+                </p>
+              </div>
+              <span className="text-[10px] font-mono text-zinc-400 shrink-0">
+                {aiPromptDraft.length}/8000
+              </span>
+            </div>
+
+            <textarea
+              rows={8}
+              value={aiPromptDraft}
+              onChange={(e) => setAiPromptDraft(e.target.value.slice(0, 8000))}
+              placeholder="Write custom instructions, tone, rules, or File Bot guidance for your AI assistant..."
+              className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-violet-400 resize-y"
+            />
+
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[11px] text-zinc-400">
+                User name, ID, and username are automatically provided to the AI on /ai start.
+              </span>
+              <button
+                type="button"
+                disabled={aiSaving}
+                onClick={() =>
+                  saveAIConfigPayload(
+                    { systemPrompt: aiPromptDraft },
+                    'AI instruction prompt saved'
+                  )
+                }
+                className="px-4 py-2 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {aiSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                <span>Save AI Instruction</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
