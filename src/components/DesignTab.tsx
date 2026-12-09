@@ -19,7 +19,7 @@ const LIQUID_SWATCHES = [
 
 export const DesignTab: React.FC<DesignTabProps> = ({ currentDesign, onUpdate }) => {
   const resolveAccent = (raw?: string) =>
-    !raw || raw.toLowerCase() === '#ef4444' ? '#7c9cff' : raw;
+    !raw || raw.toLowerCase() === '#ef4444' || raw.toLowerCase() === '#7c9cff' ? '#3b82f6' : raw;
 
   const [design, setDesign] = useState<DesignConfig>({
     ...currentDesign,
@@ -65,19 +65,18 @@ export const DesignTab: React.FC<DesignTabProps> = ({ currentDesign, onUpdate })
       {/* Header & Save Action */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-1">
         <div className="min-w-0">
-          <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
+          <h2 className="text-sm font-extrabold text-[var(--text-primary)] flex items-center gap-2">
             <Palette className="w-4 h-4 shrink-0" style={{ color: 'var(--a)' }} /> Accent Color
           </h2>
-          <p className="text-[11px] text-white/60">Customize Aurora orbs, rings &amp; glass glow</p>
+          <p className="text-[11px] text-[var(--text-muted)]">Customize highlights, rings &amp; active controls</p>
         </div>
         <button
           type="button"
           onClick={handleSave}
           disabled={saving}
-          className="tap py-2 px-3.5 rounded-xl text-white text-xs font-bold flex items-center gap-1.5 border border-white/25 cursor-pointer shrink-0"
+          className="btn-solid tap py-2 px-3.5 rounded-xl text-white text-xs font-bold flex items-center gap-1.5 border border-white/25 cursor-pointer shrink-0"
           style={{
             background: 'linear-gradient(135deg, var(--a), var(--a2))',
-            boxShadow: '0 8px 20px -4px color-mix(in srgb, var(--a) 55%, transparent)',
           }}
         >
           {saving ? (
@@ -100,20 +99,20 @@ export const DesignTab: React.FC<DesignTabProps> = ({ currentDesign, onUpdate })
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex-1">
-            <div className="text-xs font-extrabold text-white">Liquid Glass Accent Colour</div>
-            <div className="text-[11px] text-white/60">
-              Updates the live Aurora orbs, rings &amp; glass highlights instantly
+            <div className="text-xs font-extrabold text-[var(--text-primary)]">Accent Colour</div>
+            <div className="text-[11px] text-[var(--text-muted)]">
+              Updates active highlights, progress rings &amp; button accents instantly
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <input
               type="color"
-              value={design.primaryColor || '#7c9cff'}
+              value={design.primaryColor || '#3b82f6'}
               onChange={(e) => applyPrimaryAccent(e.target.value)}
-              className="w-7 h-7 rounded-lg border border-white/25 bg-transparent cursor-pointer p-0"
+              className="w-7 h-7 rounded-lg border border-[var(--glass-border)] bg-transparent cursor-pointer p-0"
               title="Custom Accent Colour"
             />
-            <span className="text-[10px] font-mono text-white/75">{design.primaryColor}</span>
+            <span className="text-[10px] font-mono text-[var(--text-secondary)]">{design.primaryColor}</span>
           </div>
         </div>
 

@@ -15,6 +15,7 @@ import { ToastContainer } from './components/ToastContainer';
 import { BotSwitcherModal } from './components/BotSwitcherModal';
 import { DynamicIslandHeader } from './components/DynamicIslandHeader';
 import { DesktopSidebar } from './components/DesktopSidebar';
+import { useTheme } from './hooks/useTheme';
 
 function resolveBotDisplayName(info: any, fallbackUsername?: string): string {
   if (!info) {
@@ -44,6 +45,7 @@ export default function App() {
   const [showSplash, setShowSplash] = useState(true);
   const [currentTab, setCurrentTab] = useState('dashboard');
   const [isBotSwitcherOpen, setIsBotSwitcherOpen] = useState(false);
+  const { theme, cycleTheme } = useTheme();
 
   // Network Monitoring State (Wi-Fi / Mobile Data)
   const [isOnline, setIsOnline] = useState<boolean>(() => {
@@ -55,8 +57,8 @@ export default function App() {
   const [templates, setTemplates] = useState<Record<string, MessageTemplate>>({});
   const [settings, setSettings] = useState<BotSettings | null>(null);
   const [design, setDesign] = useState<DesignConfig>({
-    primaryColor: '#7c9cff',
-    accentColor: '#c084fc',
+    primaryColor: '#3b82f6',
+    accentColor: '#2563eb',
     backgroundStyle: 'cyber-grid',
     animationSpeed: 1.0,
     animationOpacity: 0.6,
@@ -232,62 +234,29 @@ export default function App() {
     }
   }, []);
 
-  // Sync Liquid Glass dynamic --a CSS variable from active theme config
+  // Sync Liquid Glass dynamic --a CSS variable when a custom non-default accent is chosen
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    const raw = design?.primaryColor;
-    const resolvedAccent = !raw || raw.toLowerCase() === '#ef4444' ? '#7c9cff' : raw;
-    document.documentElement.style.setProperty('--a', resolvedAccent);
+    const raw = (design?.primaryColor || '').trim();
+    const lower = raw.toLowerCase();
+    if (!raw || lower === '#ef4444' || lower === '#7c9cff') {
+      document.documentElement.style.removeProperty('--a');
+    } else {
+      document.documentElement.style.setProperty('--a', raw);
+    }
   }, [design?.primaryColor]);
 
-  // Global Liquid Glass pointer ripple, haptics, and cursor/touch specular illumination
+  // Apply app-theme-shell class on body when authenticated so portal modals inherit 3-theme styles
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    let activeGlassEl: HTMLElement | null = null;
-
-    const handlePointerDown = (e: PointerEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (!target) return;
-
-      const interactive = target.closest('button, .tap, .lg-col, .lg-nb, [role="button"]');
-      if (interactive) {
-        try {
-          const rp = document.createElement('span');
-          rp.className = 'lg-rp';
-          rp.style.left = `${e.clientX}px`;
-          rp.style.top = `${e.clientY}px`;
-          document.body.appendChild(rp);
-          window.setTimeout(() => rp.remove(), 750);
-        } catch {}
-      }
-
-      const glassEl = target.closest('.glass, .glass-panel, .glass-water-card') as HTMLElement | null;
-      if (glassEl) {
-        const rect = glassEl.getBoundingClientRect();
-        glassEl.style.setProperty('--mx', `${e.clientX - rect.left}px`);
-        glassEl.style.setProperty('--my', `${e.clientY - rect.top}px`);
-        glassEl.classList.add('lit');
-        activeGlassEl = glassEl;
-      }
-    };
-
-    const clearLit = () => {
-      if (activeGlassEl) {
-        activeGlassEl.classList.remove('lit');
-        activeGlassEl = null;
-      }
-    };
-
-    document.addEventListener('pointerdown', handlePointerDown, { passive: true });
-    window.addEventListener('pointerup', clearLit, { passive: true });
-    window.addEventListener('pointercancel', clearLit, { passive: true });
-
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('pointerup', clearLit);
-      window.removeEventListener('pointercancel', clearLit);
-    };
-  }, []);
+    if (currentUser && isOnline && !showSplash) {
+      document.body.classList.add('app-theme-shell');
+      return () => {
+        document.body.classList.remove('app-theme-shell');
+      };
+    }
+    document.body.classList.remove('app-theme-shell');
+  }, [currentUser, isOnline, showSplash]);
 
   const handleNavigate = useCallback((tab: string) => {
     setCurrentTab(tab);
@@ -465,15 +434,11 @@ export default function App() {
     );
   }
 
-  // Authenticated Liquid Glass Responsive Admin Panel
+  // Authenticated Lightweight 3-Theme Responsive Admin Panel
   return (
-    <div className="relative min-h-[100dvh] w-full bg-[#05060d] text-white selection:bg-indigo-500 selection:text-white flex justify-center md:block overflow-x-clip">
-      {/* Deep Space Aurora Background Layer */}
-      <div className="aurora" aria-hidden="true">
-        <div className="orb o1" />
-        <div className="orb o2" />
-        <div className="orb o3" />
-      </div>
+    <div className="app-theme-shell relative min-h-[100dvh] w-full bg-[var(--bg-canvas)] text-[var(--text-primary)] selection:bg-indigo-500 selection:text-white flex justify-center md:block overflow-x-clip">
+      {/* Static Website Gradient Canvas */}
+      <div className="aurora" aria-hidden="true" />
 
       {/* Fixed Desktop Sidebar Navigation (md and larger) */}
       <DesktopSidebar
@@ -503,6 +468,8 @@ export default function App() {
             totalUsers={totalUsers}
             onlineUsers={onlineUsers}
             canSwitchBots={sessionBotId === 'main'}
+            theme={theme}
+            onCycleTheme={cycleTheme}
             onNavigateMore={() => setCurrentTab('more')}
             onRefresh={refreshAllData}
             onOpenBotSwitcher={() => setIsBotSwitcherOpen(true)}

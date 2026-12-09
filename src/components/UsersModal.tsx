@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { BotUserRecord, api } from '../lib/api';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import {
   Users,
   Search,
@@ -58,6 +59,8 @@ const buildPresetPermissions = (preset: AdminPreset): Record<string, boolean> =>
   return perms;
 };
 
+const USERS_PAGE_SIZE = 30;
+
 export const UsersModal: React.FC<UsersModalProps> = ({
   isOpen,
   onClose,
@@ -69,7 +72,9 @@ export const UsersModal: React.FC<UsersModalProps> = ({
   const [users, setUsers] = useState<BotUserRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const debouncedSearch = useDebouncedValue(searchQuery, 180);
   const [userTab, setUserTab] = useState<'active' | 'banned'>(initialTab);
+  const [visibleCount, setVisibleCount] = useState<number>(USERS_PAGE_SIZE);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
@@ -105,11 +110,16 @@ export const UsersModal: React.FC<UsersModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setUserTab(initialTab);
+      setVisibleCount(USERS_PAGE_SIZE);
       fetchUsers();
       setGrantingUser(null);
       setIssuedCredentials(null);
     }
   }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    setVisibleCount(USERS_PAGE_SIZE);
+  }, [userTab, debouncedSearch]);
 
   // Close on Escape key
   useEffect(() => {
@@ -256,67 +266,73 @@ export const UsersModal: React.FC<UsersModalProps> = ({
     }
   };
 
-  const activeCount = useMemo(() => users.filter((u) => !u.isBanned).length, [users]);
-  const bannedCount = useMemo(() => users.filter((u) => Boolean(u.isBanned)).length, [users]);
+  const { activeCount, bannedCount, onlineCount } = useMemo(() => {
+    let active = 0;
+    let banned = 0;
+    let online = 0;
+    const now = Date.now();
+    for (let i = 0; i < users.length; i++) {
+      const u = users[i];
+      if (u.isBanned) banned++;
+      else active++;
+      if (u.lastActiveAt && now - new Date(u.lastActiveAt).getTime() < 10 * 60 * 1000) {
+        online++;
+      }
+    }
+    return { activeCount: active, bannedCount: banned, onlineCount: online };
+  }, [users]);
 
-  // Filtered users by Tab (Active vs Banned) and Search Query
+  // Filtered users by Tab (Active vs Banned) and debounced Search Query
   const filteredUsers = useMemo(() => {
-    const tabFiltered = users.filter((u) => {
-      if (userTab === 'banned') return Boolean(u.isBanned);
-      return !u.isBanned;
-    });
-
-    const q = searchQuery.toLowerCase().trim();
-    if (!q) return tabFiltered;
-    return tabFiltered.filter((u) => {
+    const q = debouncedSearch.toLowerCase().trim();
+    return users.filter((u) => {
+      if (userTab === 'banned' ? !u.isBanned : Boolean(u.isBanned)) return false;
+      if (!q) return true;
       const name = `${u.firstName || ''} ${u.lastName || ''}`.toLowerCase();
       const username = (u.username || '').toLowerCase();
       const id = String(u.id);
       return name.includes(q) || username.includes(q) || id.includes(q);
     });
-  }, [users, userTab, searchQuery]);
+  }, [users, userTab, debouncedSearch]);
 
-  const onlineCount = useMemo(() => {
-    return users.filter((u) => isUserOnline(u.lastActiveAt)).length;
-  }, [users]);
+  const visibleUsers = useMemo(() => filteredUsers.slice(0, visibleCount), [filteredUsers, visibleCount]);
+  const remainingUsers = Math.max(0, filteredUsers.length - visibleUsers.length);
 
   if (!isOpen) return null;
 
   const modalContent = (
     <div 
       onClick={onClose}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/85 backdrop-blur-md animate-in fade-in duration-200 overscroll-contain select-none"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overscroll-contain select-none"
     >
       <div 
-        className="w-full max-w-lg md:max-w-3xl lg:max-w-4xl max-h-[90dvh] flex flex-col rounded-3xl glass-water-card border border-white/20 shadow-[0_25px_50px_-12px_rgba(0,0,0,0.95),0_0_40px_rgba(255,255,255,0.1)] overflow-hidden relative animate-in zoom-in-95 duration-200 select-text"
+        className="w-full max-w-lg md:max-w-3xl lg:max-w-4xl max-h-[90dvh] flex flex-col rounded-3xl glass-water-card border border-white/20 overflow-hidden relative select-text"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Subtle top card border glow accent */}
-        <div 
-          className="absolute top-0 left-1/2 -translate-x-1/2 w-48 h-[1.5px] pointer-events-none"
-          style={{
-            background: 'linear-gradient(90deg, transparent, rgba(255,255,255,0.8), transparent)'
-          }}
-        />
-
         {/* Modal Header */}
         <div className="shrink-0 p-3.5 sm:p-5 border-b border-white/10 flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-2.5 bg-white/[0.04]">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-            <div className="w-10 h-10 rounded-2xl bg-white/10 border border-white/20 text-white flex items-center justify-center shadow-[0_0_15px_rgba(255,255,255,0.15)] backdrop-blur-md shrink-0">
+            <div
+              className="w-10 h-10 rounded-2xl border text-[var(--text-primary)] flex items-center justify-center shrink-0"
+              style={{
+                background: 'var(--surface-badge)',
+                borderColor: 'var(--surface-badge-border)',
+              }}
+            >
               <Users className="w-5 h-5" />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-                <h2 className="text-base font-bold text-white tracking-tight">Bot Users</h2>
+                <h2 className="text-base font-bold text-[var(--text-primary)] tracking-tight">Bot Users</h2>
                 <span className="px-2 py-0.5 rounded-full bg-zinc-800/90 text-zinc-300 border border-zinc-700/60 text-xs font-semibold">
                   {users.length}
                 </span>
                 <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/25 text-xs font-semibold flex items-center gap-1 whitespace-nowrap">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                   {onlineCount} Online
                 </span>
               </div>
-              <p className="text-xs text-zinc-400 mt-0.5 leading-snug">
+              <p className="text-xs text-[var(--text-muted)] mt-0.5 leading-snug">
                 Manage all Telegram users who interacted with or used this bot
               </p>
             </div>
@@ -327,10 +343,10 @@ export const UsersModal: React.FC<UsersModalProps> = ({
               type="button"
               onClick={() => setUserTab((prev) => (prev === 'active' ? 'banned' : 'active'))}
               title={`Currently viewing ${userTab === 'active' ? 'Active' : 'Banned'} users. Tap to switch.`}
-              className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs ${
+              className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
                 userTab === 'banned'
-                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 shadow-[0_0_12px_rgba(244,63,94,0.3)] hover:bg-rose-500/30'
-                  : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-[0_0_12px_rgba(16,185,129,0.3)] hover:bg-emerald-500/30'
+                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 hover:bg-rose-500/30'
+                  : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
               }`}
             >
               {userTab === 'active' ? (
@@ -610,7 +626,8 @@ export const UsersModal: React.FC<UsersModalProps> = ({
                   </p>
                 </div>
               ) : (
-                filteredUsers.map((user) => {
+                <>
+                {visibleUsers.map((user) => {
                   const online = isUserOnline(user.lastActiveAt);
                   const fullName = [user.firstName, user.lastName].filter(Boolean).join(' ').trim();
                   const displayName = fullName || user.username || `User ${user.id}`;
@@ -622,11 +639,11 @@ export const UsersModal: React.FC<UsersModalProps> = ({
                   return (
                     <div
                       key={user.id}
-                      className={`p-3 sm:p-3.5 rounded-2xl glass-water-card card-interactive transition-all flex items-center justify-between gap-2.5 sm:gap-3 ${
+                      className={`p-3 sm:p-3.5 rounded-2xl glass-water-card transition-colors flex items-center justify-between gap-2.5 sm:gap-3 ${
                         isBanned
-                          ? 'border-red-500/50 shadow-[0_0_15px_rgba(239,68,68,0.25)]'
+                          ? 'border-red-500/50'
                           : isAdmin
-                          ? 'border-amber-500/40 shadow-[0_0_15px_rgba(245,158,11,0.15)]'
+                          ? 'border-amber-500/40'
                           : ''
                       }`}
                     >
@@ -675,7 +692,7 @@ export const UsersModal: React.FC<UsersModalProps> = ({
                           >
                             <span
                               className={`w-1.5 h-1.5 rounded-full ${
-                                online ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-500'
+                                online ? 'bg-emerald-400' : 'bg-zinc-500'
                               }`}
                             />
                             <span>{online ? 'Online' : 'Offline'}</span>
@@ -725,7 +742,7 @@ export const UsersModal: React.FC<UsersModalProps> = ({
                                 type="button"
                                 onClick={() => openGrantPanel(user)}
                                 title="Promote this user to Sub-Admin"
-                                className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all"
+                                className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
                               >
                                 <ShieldCheck className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                                 <span>Make Admin</span>
@@ -759,7 +776,28 @@ export const UsersModal: React.FC<UsersModalProps> = ({
                       </div>
                     </div>
                   );
-                })
+                })}
+                {remainingUsers > 0 && (
+                  <div className="md:col-span-2 flex items-center justify-center gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount((prev) => prev + USERS_PAGE_SIZE)}
+                      className="tap px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-xs font-bold text-[var(--text-primary)] cursor-pointer"
+                    >
+                      Load More ({Math.min(USERS_PAGE_SIZE, remainingUsers)} of {remainingUsers} left)
+                    </button>
+                    {remainingUsers > USERS_PAGE_SIZE && (
+                      <button
+                        type="button"
+                        onClick={() => setVisibleCount(filteredUsers.length)}
+                        className="tap px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-xs font-semibold text-[var(--text-secondary)] cursor-pointer"
+                      >
+                        Show All
+                      </button>
+                    )}
+                  </div>
+                )}
+                </>
               )}
             </div>
           </>
@@ -769,10 +807,9 @@ export const UsersModal: React.FC<UsersModalProps> = ({
         <div className="shrink-0 p-3 sm:p-4 border-t border-white/10 bg-white/[0.02] flex items-center justify-end text-xs">
           <button
             onClick={onClose}
-            className="tap px-4 py-2 rounded-xl text-white text-xs font-bold cursor-pointer border border-white/25"
+            className="btn-solid tap px-4 py-2 rounded-xl text-white text-xs font-bold cursor-pointer border border-white/25"
             style={{
               background: 'linear-gradient(135deg, var(--a), var(--a2))',
-              boxShadow: '0 8px 20px -4px color-mix(in srgb, var(--a) 55%, transparent)',
             }}
           >
             Close

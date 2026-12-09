@@ -28,35 +28,35 @@ export const ToastContainer: React.FC = () => {
           <div
             key={item.id}
             role="alert"
-            className={`lg-toast-card pointer-events-auto w-full rounded-[22px] p-3.5 sm:p-4 flex items-start gap-3 text-white animate-in slide-in-from-top-4 fade-in duration-300 ${
+            className={`lg-toast-card pointer-events-auto w-full rounded-[22px] p-3.5 sm:p-4 flex items-start gap-3 text-white ${
               isSuccess
-                ? 'border-emerald-300/50'
+                ? 'border-emerald-400/50'
                 : isError
-                ? 'border-rose-300/55'
+                ? 'border-rose-400/55'
                 : isWarning
-                ? 'border-amber-300/50'
-                : 'border-purple-200/45'
+                ? 'border-amber-400/50'
+                : 'border-sky-400/45'
             }`}
           >
             {/* Status Icon with crisp contrast */}
             <div className="shrink-0 mt-0.5">
               {isSuccess && (
-                <div className="w-6 h-6 rounded-full bg-emerald-950/55 border border-emerald-300/50 flex items-center justify-center text-emerald-300 shadow-xs">
+                <div className="w-6 h-6 rounded-full bg-emerald-500/20 border border-emerald-400/50 flex items-center justify-center text-emerald-300">
                   <CheckCircle2 className="w-4 h-4" />
                 </div>
               )}
               {isError && (
-                <div className="w-6 h-6 rounded-full bg-rose-950/55 border border-rose-300/50 flex items-center justify-center text-rose-200 shadow-xs">
+                <div className="w-6 h-6 rounded-full bg-rose-500/20 border border-rose-400/50 flex items-center justify-center text-rose-200">
                   <AlertCircle className="w-4 h-4" />
                 </div>
               )}
               {isWarning && (
-                <div className="w-6 h-6 rounded-full bg-amber-950/55 border border-amber-300/50 flex items-center justify-center text-amber-200 shadow-xs">
+                <div className="w-6 h-6 rounded-full bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-amber-200">
                   <AlertTriangle className="w-4 h-4" />
                 </div>
               )}
               {!isSuccess && !isError && !isWarning && (
-                <div className="w-6 h-6 rounded-full bg-purple-950/55 border border-purple-200/50 flex items-center justify-center text-purple-100 shadow-xs">
+                <div className="w-6 h-6 rounded-full bg-sky-500/20 border border-sky-400/50 flex items-center justify-center text-sky-200">
                   <Info className="w-4 h-4" />
                 </div>
               )}
@@ -65,11 +65,11 @@ export const ToastContainer: React.FC = () => {
             {/* Content Text */}
             <div className="flex-1 min-w-0 pr-1">
               {item.title && (
-                <div className="text-xs font-bold text-white tracking-tight mb-0.5 drop-shadow-xs">
+                <div className="text-xs font-bold text-white tracking-tight mb-0.5">
                   {item.title}
                 </div>
               )}
-              <div className="text-xs font-medium text-white/95 leading-relaxed break-words drop-shadow-xs">
+              <div className="text-xs font-medium text-white/95 leading-relaxed break-words">
                 {item.message}
               </div>
             </div>
@@ -78,7 +78,7 @@ export const ToastContainer: React.FC = () => {
             <button
               type="button"
               onClick={() => toast.dismiss(item.id)}
-              className="p-1 rounded-lg text-purple-100/80 hover:text-white hover:bg-white/15 transition-colors cursor-pointer shrink-0 -mr-1 -mt-1"
+              className="p-1 rounded-lg text-white/75 hover:text-white hover:bg-white/15 transition-colors cursor-pointer shrink-0 -mr-1 -mt-1"
               aria-label="Dismiss notification"
             >
               <X className="w-4 h-4" />

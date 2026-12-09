@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { api, CustomEmojiRule, CustomEmojiSlotDef } from '../lib/api';
 import { toast } from '../lib/toast';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 
 interface EmojiStoreProps {
   onBack: () => void;
@@ -164,9 +165,14 @@ function parseTgEmojiSnippet(raw: string): { emoji?: string; customEmojiId?: str
   };
 }
 
+const EMOJI_PAGE_SIZE = 84;
+const RULE_PAGE_SIZE = 30;
+
 export const EmojiStore: React.FC<EmojiStoreProps> = ({ onBack }) => {
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [search, setSearch] = useState<string>('');
+  const debouncedSearch = useDebouncedValue(search, 150);
+  const [emojiVisibleCount, setEmojiVisibleCount] = useState<number>(EMOJI_PAGE_SIZE);
   const [collectedEmojis, setCollectedEmojis] = useState<string>('');
   const [toastEmoji, setToastEmoji] = useState<string | null>(null);
   const [matrixTapMode, setMatrixTapMode] = useState<'copy' | 'map'>('copy');
@@ -185,7 +191,9 @@ export const EmojiStore: React.FC<EmojiStoreProps> = ({ onBack }) => {
 
   // List search & status filter
   const [ruleSearch, setRuleSearch] = useState<string>('');
+  const debouncedRuleSearch = useDebouncedValue(ruleSearch, 150);
   const [ruleFilter, setRuleFilter] = useState<'all' | 'active' | 'paused'>('all');
+  const [ruleVisibleCount, setRuleVisibleCount] = useState<number>(RULE_PAGE_SIZE);
 
   // Inline edit state
   const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
@@ -197,6 +205,14 @@ export const EmojiStore: React.FC<EmojiStoreProps> = ({ onBack }) => {
   const mapperTopRef = useRef<HTMLDivElement | null>(null);
   const emojiInputRef = useRef<HTMLInputElement | null>(null);
   const idInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setEmojiVisibleCount(EMOJI_PAGE_SIZE);
+  }, [activeCategory, debouncedSearch]);
+
+  useEffect(() => {
+    setRuleVisibleCount(RULE_PAGE_SIZE);
+  }, [ruleFilter, debouncedRuleSearch]);
 
   useEffect(() => {
     let active = true;
@@ -251,7 +267,7 @@ export const EmojiStore: React.FC<EmojiStoreProps> = ({ onBack }) => {
   const pausedCount = rules.length - activeCount;
 
   const filteredRules = useMemo(() => {
-    const q = ruleSearch.trim().toLowerCase();
+    const q = debouncedRuleSearch.trim().toLowerCase();
     return rules.filter((rule) => {
       if (ruleFilter === 'active' && !rule.enabled) return false;
       if (ruleFilter === 'paused' && rule.enabled) return false;
@@ -263,7 +279,10 @@ export const EmojiStore: React.FC<EmojiStoreProps> = ({ onBack }) => {
         (rule.slotKey || '').toLowerCase().includes(q)
       );
     });
-  }, [rules, ruleSearch, ruleFilter]);
+  }, [rules, debouncedRuleSearch, ruleFilter]);
+
+  const visibleRules = useMemo(() => filteredRules.slice(0, ruleVisibleCount), [filteredRules, ruleVisibleCount]);
+  const remainingRules = Math.max(0, filteredRules.length - visibleRules.length);
 
   const handleEmojiFieldChange = (raw: string) => {
     const parsed = parseTgEmojiSnippet(raw);
@@ -435,7 +454,7 @@ export const EmojiStore: React.FC<EmojiStoreProps> = ({ onBack }) => {
     return Array.from(new Set(EMOJI_CATEGORIES.flatMap((c) => c.emojis)));
   }, []);
 
-  // Filtered emojis based on active category & search
+  // Filtered emojis based on active category & debounced search
   const filteredEmojis = useMemo(() => {
     let list: string[] = [];
     if (activeCategory === 'all') {
@@ -445,10 +464,13 @@ export const EmojiStore: React.FC<EmojiStoreProps> = ({ onBack }) => {
       list = cat ? cat.emojis : allEmojis;
     }
 
-    if (!search.trim()) return list;
-    const q = search.trim();
+    if (!debouncedSearch.trim()) return list;
+    const q = debouncedSearch.trim();
     return list.filter((e) => e.includes(q));
-  }, [activeCategory, search, allEmojis]);
+  }, [activeCategory, debouncedSearch, allEmojis]);
+
+  const visibleEmojis = useMemo(() => filteredEmojis.slice(0, emojiVisibleCount), [filteredEmojis, emojiVisibleCount]);
+  const remainingEmojis = Math.max(0, filteredEmojis.length - visibleEmojis.length);
 
   const mappedNormSet = useMemo(() => {
     return new Set(rules.filter((r) => r.enabled).map((r) => stripVs(r.emoji)));
@@ -677,7 +699,7 @@ export const EmojiStore: React.FC<EmojiStoreProps> = ({ onBack }) => {
                   </div>
                 ) : (
                   <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 divide-y divide-zinc-800/80 max-h-80 overflow-y-auto">
-                    {filteredRules.map((rule) => {
+                    {visibleRules.map((rule) => {
                       const isEditing = editingRuleId === rule.id;
                       if (isEditing) {
                         return (
@@ -807,6 +829,17 @@ export const EmojiStore: React.FC<EmojiStoreProps> = ({ onBack }) => {
                         </div>
                       );
                     })}
+                    {remainingRules > 0 && (
+                      <div className="p-2.5 flex items-center justify-center">
+                        <button
+                          type="button"
+                          onClick={() => setRuleVisibleCount((prev) => prev + RULE_PAGE_SIZE)}
+                          className="tap px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[11px] font-semibold text-white cursor-pointer"
+                        >
+                          Load More Mappings ({remainingRules} left)
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -903,19 +936,19 @@ export const EmojiStore: React.FC<EmojiStoreProps> = ({ onBack }) => {
       </div>
 
       {/* Emoji Matrix */}
-      <div className="glass-panel rounded-2xl p-3.5 border border-zinc-800/80">
+      <div className="glass-panel rounded-2xl p-3.5 border border-zinc-800/80 space-y-3">
         <div className="grid grid-cols-5 min-[360px]:grid-cols-6 sm:grid-cols-8 md:grid-cols-10 lg:grid-cols-12 xl:grid-cols-14 gap-1.5 sm:gap-2">
-          {filteredEmojis.map((emoji, index) => {
+          {visibleEmojis.map((emoji, index) => {
             const isMapped = mappedNormSet.has(stripVs(emoji));
             return (
               <button
                 key={`${emoji}-${index}`}
                 type="button"
                 onClick={() => handleEmojiMatrixTap(emoji)}
-                className={`h-12 rounded-xl bg-zinc-900/90 border text-2xl flex items-center justify-center transition-all active:scale-90 hover:scale-105 cursor-pointer shadow-xs group relative ${
+                className={`h-12 rounded-xl bg-zinc-900/90 border text-2xl flex items-center justify-center active:scale-95 hover:bg-zinc-800/90 cursor-pointer relative ${
                   isMapped
                     ? 'border-indigo-500/60 hover:border-indigo-400'
-                    : 'border-zinc-800 hover:border-pink-500/60 hover:bg-zinc-800/90'
+                    : 'border-zinc-800 hover:border-pink-500/60'
                 }`}
                 title={matrixTapMode === 'map' ? `Map custom ID for ${emoji}` : `Tap to copy ${emoji}`}
               >
@@ -930,6 +963,17 @@ export const EmojiStore: React.FC<EmojiStoreProps> = ({ onBack }) => {
             );
           })}
         </div>
+        {remainingEmojis > 0 && (
+          <div className="flex items-center justify-center pt-1">
+            <button
+              type="button"
+              onClick={() => setEmojiVisibleCount((prev) => prev + EMOJI_PAGE_SIZE)}
+              className="tap px-4 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-xs font-semibold text-white cursor-pointer"
+            >
+              Load More Emojis ({remainingEmojis} left)
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Floating Collector / Multi-Copy Box */}
@@ -984,7 +1028,7 @@ export const EmojiStore: React.FC<EmojiStoreProps> = ({ onBack }) => {
 
       {/* Floating Copy Toast */}
       {toastEmoji && (
-        <div className="fixed bottom-[calc(5.75rem+env(safe-area-inset-bottom,0px))] md:bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] truncate bg-zinc-900/95 text-white border border-pink-500/40 shadow-2xl px-4 py-2 rounded-2xl flex items-center gap-2 text-xs font-semibold backdrop-blur-xl animate-in fade-in zoom-in-95 duration-150">
+        <div className="btn-solid fixed bottom-[calc(5.75rem+env(safe-area-inset-bottom,0px))] md:bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] truncate bg-zinc-900/95 text-white border border-pink-500/40 shadow-lg px-4 py-2 rounded-2xl flex items-center gap-2 text-xs font-semibold backdrop-blur-[6px]">
           <Check className="w-4 h-4 text-emerald-400" />
           <span>Copied:</span>
           <span className="text-base">{toastEmoji}</span>

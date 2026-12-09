@@ -1,7 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { ItemRecord, TriggerType, AdminUser, DesignConfig, api } from '../lib/api';
 import { toast } from '../lib/toast';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { 
   Filter, Plus, Search, Edit2, Trash2, Copy, Check, 
   FileText, Link2, Hash, Slash, Terminal,
@@ -16,6 +17,8 @@ interface FiltersTabProps {
   onRefresh: () => void;
 }
 
+const PAGE_SIZE = 30;
+
 const FiltersTabComponent: React.FC<FiltersTabProps> = ({
   items,
   currentUser,
@@ -24,8 +27,15 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
   onRefresh
 }) => {
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 180);
   const [filterMode, setFilterMode] = useState<'all' | 'in_filters' | 'hidden'>('all');
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [filterMode, debouncedSearch]);
+
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
@@ -66,20 +76,23 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
       return String(b.id || '').localeCompare(String(a.id || ''));
     });
 
+    const q = debouncedSearch.trim().toLowerCase();
     return sorted.filter((item) => {
       const isVisible = item.inFiltersList === true;
       if (filterMode === 'in_filters' && !isVisible) return false;
       if (filterMode === 'hidden' && isVisible) return false;
 
-      if (!search.trim()) return true;
-      const q = search.toLowerCase();
+      if (!q) return true;
       const matchName = (item.name || '').toLowerCase().includes(q);
       const matchKeyword = (item.rawKeyword || '').toLowerCase().includes(q);
       const matchTriggers = (item.triggers || []).some((t) => t.toLowerCase().includes(q));
       const matchFile = (item.fileName || '').toLowerCase().includes(q);
       return matchName || matchKeyword || matchTriggers || matchFile;
     });
-  }, [items, filterMode, search]);
+  }, [items, filterMode, debouncedSearch]);
+
+  const visibleItems = useMemo(() => displayedItems.slice(0, visibleCount), [displayedItems, visibleCount]);
+  const remainingCount = Math.max(0, displayedItems.length - visibleItems.length);
 
   // Open "Add Filter" Modal
   const openAddModal = () => {
@@ -321,10 +334,9 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
           {canEdit && (
             <button
               onClick={openAddModal}
-              className="tap py-2 px-3.5 rounded-xl text-white font-bold text-xs flex items-center gap-1.5 border border-white/25 cursor-pointer whitespace-nowrap shrink-0"
+              className="btn-solid tap py-2 px-3.5 rounded-xl text-white font-bold text-xs flex items-center gap-1.5 border border-white/25 cursor-pointer whitespace-nowrap shrink-0"
               style={{
                 background: 'linear-gradient(135deg, var(--a), var(--a2))',
-                boxShadow: '0 8px 20px -4px color-mix(in srgb, var(--a) 55%, transparent)',
               }}
             >
               <Plus className="w-4 h-4 stroke-[2.5]" />
@@ -403,7 +415,7 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
             )}
           </div>
         ) : (
-          displayedItems.map((item, index) => {
+          visibleItems.map((item, index) => {
             const isVisible = item.inFiltersList === true;
             const triggerType = item.triggerType || 'hashtag';
             const primaryTrigger = item.triggers?.[0] || (
@@ -423,11 +435,11 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
             return (
               <div
                 key={item.id}
-                className={`glass-panel rounded-2xl border transition-all ${
+                className={`glass-panel rounded-2xl border transition-colors ${
                   isExpanded ? 'p-4' : 'px-3.5 py-2.5'
                 } ${
                   isVisible
-                    ? 'border-zinc-800 hover:border-amber-500/40 bg-zinc-900/80 shadow-md'
+                    ? 'border-zinc-800 hover:border-amber-500/40 bg-zinc-900/80'
                     : 'border-zinc-800/50 bg-zinc-950/40 opacity-85'
                 }`}
               >
@@ -467,19 +479,14 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
                     </div>
                   </div>
                   <ChevronDown
-                    className={`w-4 h-4 text-white/50 group-hover:text-white/85 shrink-0 transition-transform duration-300 ${
+                    className={`w-4 h-4 text-white/50 group-hover:text-white/85 shrink-0 transition-transform duration-150 ${
                       isExpanded ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
 
-                {/* Accordion Body: Expanded Filter Metadata & Quick Actions */}
-                <div
-                  className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${
-                    isExpanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
-                  }`}
-                >
-                  <div className="overflow-hidden">
+                {/* Accordion Body: Lazily mounted only when expanded */}
+                {isExpanded && (
                     <div className="pt-3">
                       {/* Card Top Row: Sequence # + Trigger Badge + Type Badge + Show/Hide Toggle */}
                       <div className="flex items-start justify-between gap-2 flex-wrap mb-3">
@@ -628,13 +635,34 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
                         </button>
                       </div>
                     </div>
-                  </div>
-                </div>
+                )}
               </div>
             );
           })
         )}
       </div>
+
+      {/* Pagination Controls */}
+      {remainingCount > 0 && (
+        <div className="flex items-center justify-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+            className="tap px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-xs font-bold text-[var(--text-primary)] cursor-pointer"
+          >
+            Load More ({Math.min(PAGE_SIZE, remainingCount)} of {remainingCount} left)
+          </button>
+          {remainingCount > PAGE_SIZE && (
+            <button
+              type="button"
+              onClick={() => setVisibleCount(displayedItems.length)}
+              className="tap px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-xs font-semibold text-[var(--text-secondary)] cursor-pointer"
+            >
+              Show All
+            </button>
+          )}
+        </div>
+      )}
 
       {/* =========================================================================
           "ADD FILTER" MODAL / FORM POPUP (Requirement 1)
@@ -645,8 +673,8 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
           4. Action Buttons: [ Cancel ] and [ Save ]
           ========================================================================= */}
       {isAddModalOpen && createPortal(
-        <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-          <div className="glass-panel border border-zinc-800 w-full max-w-md md:max-w-xl rounded-3xl p-4 sm:p-5 max-h-[90dvh] overflow-y-auto overscroll-contain space-y-4 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-[6px] flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <div className="glass-panel border border-zinc-800 w-full max-w-md md:max-w-xl rounded-3xl p-4 sm:p-5 max-h-[90dvh] overflow-y-auto overscroll-contain space-y-4 shadow-2xl">
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
               <div className="flex items-center gap-2 min-w-0">
@@ -834,8 +862,8 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
           "EDIT FILTER" MODAL
           ========================================================================= */}
       {isEditModalOpen && selectedItem && createPortal(
-        <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-          <div className="glass-panel border border-zinc-800 w-full max-w-md md:max-w-xl rounded-3xl p-4 sm:p-5 max-h-[90dvh] overflow-y-auto overscroll-contain space-y-4 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-[6px] flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <div className="glass-panel border border-zinc-800 w-full max-w-md md:max-w-xl rounded-3xl p-4 sm:p-5 max-h-[90dvh] overflow-y-auto overscroll-contain space-y-4 shadow-2xl">
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
               <div className="flex items-center gap-2 min-w-0">

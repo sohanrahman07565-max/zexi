@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Send, RefreshCw, Settings, Bot, ChevronDown } from 'lucide-react';
 import { AdminUser, DesignConfig } from '../lib/api';
+import { ThemeMode } from '../hooks/useTheme';
 
 interface DynamicIslandHeaderProps {
   currentTab: string;
@@ -12,6 +13,8 @@ interface DynamicIslandHeaderProps {
   totalUsers: number;
   onlineUsers: number;
   canSwitchBots?: boolean;
+  theme: ThemeMode;
+  onCycleTheme: () => void;
   onNavigateMore: () => void;
   onRefresh?: () => Promise<void> | void;
   onOpenBotSwitcher?: () => void;
@@ -25,7 +28,92 @@ const TAB_LABELS: Record<string, string> = {
   more: 'More Options',
 };
 
-export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
+const THEME_LABELS: Record<ThemeMode, string> = {
+  light: 'Light theme (tap to switch to Dark)',
+  dark: 'Dark theme (tap to switch to Evening)',
+  evening: 'Evening Moon theme (tap to switch to Light)',
+};
+
+const ThemeIconButton: React.FC<{
+  theme: ThemeMode;
+  onClick: (e: React.MouseEvent) => void;
+}> = ({ theme, onClick }) => {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={THEME_LABELS[theme]}
+      title={THEME_LABELS[theme]}
+      className="tap w-8 h-8 rounded-xl flex items-center justify-center shrink-0 cursor-pointer border transition-colors"
+      style={{
+        background: 'var(--surface-badge)',
+        borderColor: 'var(--surface-badge-border)',
+      }}
+    >
+      {theme === 'light' ? (
+        /* Sun / Day SVG Icon */
+        <svg
+          viewBox="0 0 24 24"
+          className="w-[17px] h-[17px]"
+          style={{ color: '#d97706' }}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="4.2" fill="currentColor" fillOpacity="0.22" />
+          <path d="M12 2.5v2.2M12 19.3v2.2M4.93 4.93l1.55 1.55M17.52 17.52l1.55 1.55M2.5 12h2.2M19.3 12h2.2M4.93 19.07l1.55-1.55M17.52 6.48l1.55-1.55" />
+        </svg>
+      ) : theme === 'dark' ? (
+        /* Night / Dark Sky SVG Icon */
+        <svg
+          viewBox="0 0 24 24"
+          className="w-[17px] h-[17px]"
+          style={{ color: '#93c5fd' }}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path
+            d="M19.5 14.2A7.8 7.8 0 0 1 9.8 4.5a7.8 7.8 0 1 0 9.7 9.7z"
+            fill="currentColor"
+            fillOpacity="0.22"
+          />
+          <path d="M17.5 5.5v2M16.5 6.5h2" />
+          <circle cx="20" cy="9.5" r="0.8" fill="currentColor" stroke="none" />
+        </svg>
+      ) : (
+        /* Evening / Moon Dusk SVG Icon */
+        <svg
+          viewBox="0 0 24 24"
+          className="w-[17px] h-[17px]"
+          style={{ color: '#fde68a' }}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path
+            d="M16.2 14.4A6.2 6.2 0 0 1 9.6 6.2a6.4 6.4 0 1 0 8.2 8.2c-.5.1-1 .0-1.6 0z"
+            fill="currentColor"
+            fillOpacity="0.32"
+          />
+          <path d="M3.5 18.2c2.8-1 5.6-1 8.5 0s5.7 1 8.5 0" strokeOpacity="0.75" />
+          <circle cx="17.8" cy="6.2" r="1.1" fill="currentColor" stroke="none" />
+        </svg>
+      )}
+    </button>
+  );
+};
+
+const DynamicIslandHeaderComponent: React.FC<DynamicIslandHeaderProps> = ({
   currentTab,
   currentUser,
   design,
@@ -35,25 +123,17 @@ export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
   totalUsers,
   onlineUsers,
   canSwitchBots,
+  theme,
+  onCycleTheme,
   onNavigateMore,
   onRefresh,
   onOpenBotSwitcher,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [morphPulse, setMorphPulse] = useState(false);
   const islandRef = useRef<HTMLDivElement | null>(null);
 
   const tabTitle = TAB_LABELS[currentTab] || 'More Options';
-  const rawPrimary = design.primaryColor;
-  const activeAccent =
-    !rawPrimary || rawPrimary.toLowerCase() === '#ef4444' ? '#7c9cff' : rawPrimary;
-
-  useEffect(() => {
-    setMorphPulse(true);
-    const timer = window.setTimeout(() => setMorphPulse(false), 380);
-    return () => window.clearTimeout(timer);
-  }, [currentTab]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -81,29 +161,29 @@ export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
     }
   };
 
+  const handleThemeCycle = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    onCycleTheme();
+  };
+
   return (
     <header className="sticky top-[max(0.5rem,env(safe-area-inset-top))] md:static z-30 mb-3.5 md:mb-5 flex justify-center md:block shrink-0 pointer-events-none md:pointer-events-auto">
       {/* Desktop Workspace Header Bar */}
-      <div className="hidden md:flex items-center justify-between gap-4 glass rounded-2xl px-5 py-3 text-white">
+      <div className="hidden md:flex items-center justify-between gap-4 glass rounded-2xl px-5 py-3">
         <div className="flex items-center gap-3 min-w-0">
-          <h1 className="text-lg font-extrabold tracking-tight bg-gradient-to-b from-white to-white/75 bg-clip-text text-transparent truncate">
+          <h1 className="text-lg font-extrabold tracking-tight text-[var(--text-primary)] truncate">
             {tabTitle}
           </h1>
-          <div className="h-4 w-px bg-white/15 shrink-0" />
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-white/75 min-w-0">
+          <div className="h-4 w-px bg-[var(--glass-border)] shrink-0" />
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)] min-w-0">
             {isBotConnected ? (
               <>
                 <span className="lg-dot" />
                 <span className="truncate">{botDisplayName || 'Bot Connected'}</span>
-                <span aria-hidden="true" className="inline-flex items-end gap-[2px] h-2.5 shrink-0 ml-0.5">
-                  <span className="w-[2px] h-2 rounded-full island-bar-1" style={{ backgroundColor: activeAccent }} />
-                  <span className="w-[2px] h-2.5 rounded-full island-bar-2" style={{ backgroundColor: '#34d399' }} />
-                  <span className="w-[2px] h-1.5 rounded-full island-bar-3" style={{ backgroundColor: '#c084fc' }} />
-                </span>
               </>
             ) : (
               <>
-                <span className="w-2 h-2 rounded-full bg-white/40 shrink-0" />
+                <span className="w-2 h-2 rounded-full bg-[var(--text-muted)] shrink-0" />
                 <span className="truncate">Bot Offline</span>
               </>
             )}
@@ -111,19 +191,31 @@ export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <div className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.05] border border-white/10 text-[11px] font-semibold text-white/75 tabular-nums whitespace-nowrap">
+          <div
+            className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-semibold text-[var(--text-secondary)] tabular-nums whitespace-nowrap"
+            style={{
+              background: 'var(--surface-badge)',
+              borderColor: 'var(--surface-badge-border)',
+            }}
+          >
             <span>{totalItems} Items</span>
-            <span className="text-white/30">·</span>
+            <span className="text-[var(--text-muted)]">·</span>
             <span>{totalUsers.toLocaleString()} Users</span>
-            <span className="text-white/30">·</span>
-            <span className="text-emerald-400">{onlineUsers.toLocaleString()} Online</span>
+            <span className="text-[var(--text-muted)]">·</span>
+            <span className={theme === 'light' ? 'text-emerald-700 font-bold' : 'text-emerald-400'}>
+              {onlineUsers.toLocaleString()} Online
+            </span>
           </div>
 
           {onRefresh && (
             <button
               type="button"
               onClick={handleRefreshClick}
-              className="tap px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="tap px-3 py-1.5 rounded-xl border text-[var(--text-primary)] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              style={{
+                background: 'var(--surface-badge)',
+                borderColor: 'var(--surface-badge-border)',
+              }}
             >
               <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${refreshing ? 'animate-spin' : ''}`} />
               <span>Sync Data</span>
@@ -134,10 +226,10 @@ export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
             <button
               type="button"
               onClick={() => onOpenBotSwitcher()}
-              className="tap px-3 py-1.5 rounded-xl border text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="tap px-3 py-1.5 rounded-xl border text-[var(--text-primary)] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               style={{
-                background: 'color-mix(in srgb, var(--a) 22%, transparent)',
-                borderColor: 'color-mix(in srgb, var(--a) 55%, transparent)',
+                background: 'color-mix(in srgb, var(--a) 20%, transparent)',
+                borderColor: 'color-mix(in srgb, var(--a) 50%, transparent)',
               }}
             >
               <Bot className="w-3.5 h-3.5 shrink-0" />
@@ -149,39 +241,29 @@ export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
             type="button"
             onClick={() => onNavigateMore()}
             title={`Logged in as ${currentUser.role === 'owner' ? 'Owner' : 'Administrator'} (${currentUser.name})`}
-            className="lg-badge tap text-white cursor-pointer whitespace-nowrap shrink-0 hover:bg-white/15"
+            className="lg-badge tap cursor-pointer whitespace-nowrap shrink-0"
           >
             {currentUser.role === 'owner' ? 'Owner' : 'Admin'}
           </button>
+
+          {/* Single Icon-Only Top-Corner SVG Theme Switcher */}
+          <ThemeIconButton theme={theme} onClick={handleThemeCycle} />
         </div>
       </div>
 
       {/* Mobile Dynamic Island Capsule */}
       <div
         ref={islandRef}
-        className={`md:hidden glass pointer-events-auto overflow-hidden text-white transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
-          expanded
-            ? 'w-full rounded-[28px] px-3 sm:px-3.5 py-3'
-            : morphPulse
-            ? 'w-[97%] scale-[1.012] rounded-[28px] px-3 sm:px-3.5 py-2.5'
-            : 'w-full rounded-[28px] px-3 sm:px-3.5 py-2.5'
+        className={`md:hidden glass pointer-events-auto overflow-hidden transition-[padding] duration-150 ease-out w-full rounded-[26px] px-3 sm:px-3.5 ${
+          expanded ? 'py-3' : 'py-2.5'
         }`}
       >
-        {/* Specular rim sheen sweep */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 left-0 w-24 island-rim-sheen"
-          style={{
-            background: `linear-gradient(90deg, transparent, color-mix(in srgb, var(--a) 22%, transparent), rgba(255,255,255,0.14), transparent)`,
-          }}
-        />
-
-        {/* Compact Liquid Glass Header Row */}
+        {/* Compact Header Row */}
         <div
           role="button"
           tabIndex={0}
           aria-expanded={expanded}
-          aria-label="Toggle Dynamic Island telemetry drawer"
+          aria-label="Toggle telemetry drawer"
           onClick={() => setExpanded((prev) => !prev)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
@@ -189,15 +271,14 @@ export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
               setExpanded((prev) => !prev);
             }
           }}
-          className="relative z-10 flex items-center justify-between gap-2.5 cursor-pointer select-none"
+          className="relative z-10 flex items-center justify-between gap-2 cursor-pointer select-none"
         >
-          {/* Left: Gradient Glass Logo + Gradient Title + Live Status Dot */}
+          {/* Left: Logo + Title + Live Status */}
           <div className="flex items-center gap-2.5 min-w-0 pr-1">
             <div
-              className="w-[38px] h-[38px] rounded-[13px] flex items-center justify-center font-black text-base overflow-hidden shrink-0 border border-white/30"
+              className="btn-solid w-[38px] h-[38px] rounded-[13px] flex items-center justify-center font-black text-base overflow-hidden shrink-0 border border-white/30"
               style={{
                 background: 'linear-gradient(135deg, var(--a), var(--a2))',
-                boxShadow: '0 8px 20px -4px color-mix(in srgb, var(--a) 60%, transparent), 0 1px 0 rgba(255,255,255,.5) inset',
               }}
             >
               {design.loginLogoUrl ? (
@@ -205,7 +286,7 @@ export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
                   <img
                     src={design.loginLogoUrl}
                     alt="Logo"
-                    className="w-full h-full object-cover transition-transform duration-300"
+                    className="w-full h-full object-cover"
                     onError={(e) => {
                       (e.currentTarget as HTMLElement).style.display = 'none';
                       const fallback = e.currentTarget.parentElement?.querySelector(
@@ -225,45 +306,25 @@ export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
 
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 min-w-0">
-                <h1
-                  key={currentTab}
-                  className="island-title-morph text-[16px] font-extrabold tracking-tight leading-tight truncate bg-gradient-to-b from-white to-white/75 bg-clip-text text-transparent"
-                >
+                <h1 className="text-[16px] font-extrabold tracking-tight leading-tight truncate text-[var(--text-primary)]">
                   {tabTitle}
                 </h1>
                 <ChevronDown
-                  className={`w-3.5 h-3.5 text-white/60 shrink-0 transition-transform duration-300 ${
-                    expanded ? 'rotate-180 text-white' : ''
+                  className={`w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 transition-transform duration-150 ${
+                    expanded ? 'rotate-180 text-[var(--text-primary)]' : ''
                   }`}
                 />
               </div>
 
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white/70 mt-0.5 min-w-0">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)] mt-0.5 min-w-0">
                 {isBotConnected ? (
                   <>
                     <span className="lg-dot" />
                     <span className="truncate">{botDisplayName || 'Bot Connected'}</span>
-                    <span
-                      aria-hidden="true"
-                      className="inline-flex items-end gap-[2px] h-2.5 shrink-0 ml-0.5"
-                    >
-                      <span
-                        className="w-[2px] h-2 rounded-full island-bar-1"
-                        style={{ backgroundColor: activeAccent }}
-                      />
-                      <span
-                        className="w-[2px] h-2.5 rounded-full island-bar-2"
-                        style={{ backgroundColor: '#34d399' }}
-                      />
-                      <span
-                        className="w-[2px] h-1.5 rounded-full island-bar-3"
-                        style={{ backgroundColor: '#c084fc' }}
-                      />
-                    </span>
                   </>
                 ) : (
                   <>
-                    <span className="w-2 h-2 rounded-full bg-white/40 shrink-0" />
+                    <span className="w-2 h-2 rounded-full bg-[var(--text-muted)] shrink-0" />
                     <span className="truncate">Bot Offline</span>
                   </>
                 )}
@@ -271,7 +332,7 @@ export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
             </div>
           </div>
 
-          {/* Right: Owner/Admin Badge */}
+          {/* Right Corner: Role Badge + Single Icon-Only SVG Theme Switcher */}
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
@@ -280,38 +341,60 @@ export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
                 onNavigateMore();
               }}
               title={`Logged in as ${currentUser.role === 'owner' ? 'Owner' : 'Administrator'} (${currentUser.name})`}
-              className="lg-badge tap text-white cursor-pointer whitespace-nowrap shrink-0 hover:bg-white/15"
+              className="lg-badge tap cursor-pointer whitespace-nowrap shrink-0"
             >
               {currentUser.role === 'owner' ? 'Owner' : 'Admin'}
             </button>
+            <ThemeIconButton theme={theme} onClick={handleThemeCycle} />
           </div>
         </div>
 
-        {/* Expanded Dynamic Island Live Telemetry Drawer */}
+        {/* Expanded Live Telemetry Drawer */}
         {expanded && (
-          <div className="relative z-10 mt-3 pt-3 border-t border-white/15 space-y-2.5 island-drawer-reveal">
+          <div
+            className="relative z-10 mt-3 pt-3 border-t space-y-2.5"
+            style={{ borderColor: 'var(--glass-border)' }}
+          >
             <div className="grid grid-cols-3 gap-2">
-              <div className="px-2.5 py-2 rounded-2xl bg-white/[0.06] border border-white/15 text-center">
-                <div className="text-[10px] uppercase tracking-wider text-white/55 font-bold">
+              <div
+                className="px-2.5 py-2 rounded-2xl border text-center"
+                style={{
+                  background: 'var(--surface-sub)',
+                  borderColor: 'var(--glass-border)',
+                }}
+              >
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] font-bold">
                   Items
                 </div>
-                <div className="text-sm font-extrabold text-white tabular-nums mt-0.5">
+                <div className="text-sm font-extrabold text-[var(--text-primary)] tabular-nums mt-0.5">
                   {totalItems}
                 </div>
               </div>
-              <div className="px-2.5 py-2 rounded-2xl bg-white/[0.06] border border-white/15 text-center">
-                <div className="text-[10px] uppercase tracking-wider text-white/55 font-bold">
+              <div
+                className="px-2.5 py-2 rounded-2xl border text-center"
+                style={{
+                  background: 'var(--surface-sub)',
+                  borderColor: 'var(--glass-border)',
+                }}
+              >
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] font-bold">
                   Users
                 </div>
-                <div className="text-sm font-extrabold text-white tabular-nums mt-0.5">
+                <div className="text-sm font-extrabold text-[var(--text-primary)] tabular-nums mt-0.5">
                   {totalUsers}
                 </div>
               </div>
-              <div className="px-2.5 py-2 rounded-2xl bg-white/[0.06] border border-white/15 text-center">
-                <div className="text-[10px] uppercase tracking-wider text-white/55 font-bold">
+              <div
+                className="px-2.5 py-2 rounded-2xl border text-center"
+                style={{
+                  background: 'var(--surface-sub)',
+                  borderColor: 'var(--glass-border)',
+                }}
+              >
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] font-bold">
                   Online
                 </div>
-                <div className="text-sm font-extrabold text-emerald-400 tabular-nums mt-0.5">
+                <div className={`text-sm font-extrabold tabular-nums mt-0.5 ${theme === 'light' ? 'text-emerald-700' : 'text-emerald-400'}`}>
                   {onlineUsers}
                 </div>
               </div>
@@ -322,7 +405,11 @@ export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
                 <button
                   type="button"
                   onClick={handleRefreshClick}
-                  className="tap flex-1 min-w-[96px] px-2.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  className="tap flex-1 min-w-[96px] px-2.5 py-2 rounded-xl border text-[var(--text-primary)] text-[11px] font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  style={{
+                    background: 'var(--surface-badge)',
+                    borderColor: 'var(--surface-badge-border)',
+                  }}
                 >
                   <RefreshCw className={`w-3 h-3 shrink-0 ${refreshing ? 'animate-spin' : ''}`} />
                   <span>Sync Data</span>
@@ -335,7 +422,11 @@ export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
                   setExpanded(false);
                   onNavigateMore();
                 }}
-                className="tap flex-1 min-w-[96px] px-2.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                className="tap flex-1 min-w-[96px] px-2.5 py-2 rounded-xl border text-[var(--text-primary)] text-[11px] font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                style={{
+                  background: 'var(--surface-badge)',
+                  borderColor: 'var(--surface-badge-border)',
+                }}
               >
                 <Settings className="w-3 h-3 shrink-0" />
                 <span>Controls</span>
@@ -348,10 +439,10 @@ export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
                     setExpanded(false);
                     onOpenBotSwitcher();
                   }}
-                  className="tap flex-1 min-w-[96px] px-2.5 py-2 rounded-xl border text-white text-[11px] font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  className="tap flex-1 min-w-[96px] px-2.5 py-2 rounded-xl border text-[var(--text-primary)] text-[11px] font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
                   style={{
-                    background: 'color-mix(in srgb, var(--a) 22%, transparent)',
-                    borderColor: 'color-mix(in srgb, var(--a) 55%, transparent)',
+                    background: 'color-mix(in srgb, var(--a) 20%, transparent)',
+                    borderColor: 'color-mix(in srgb, var(--a) 50%, transparent)',
                   }}
                 >
                   <Bot className="w-3 h-3 shrink-0" />
@@ -365,3 +456,5 @@ export const DynamicIslandHeader: React.FC<DynamicIslandHeaderProps> = ({
     </header>
   );
 };
+
+export const DynamicIslandHeader = React.memo(DynamicIslandHeaderComponent);

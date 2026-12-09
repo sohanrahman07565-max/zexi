@@ -74,17 +74,20 @@ const DesktopSidebarComponent: React.FC<DesktopSidebarProps> = ({
   return (
     <aside
       aria-label="Desktop Navigation Sidebar"
-      className="hidden md:flex md:flex-col md:fixed md:inset-y-0 md:left-0 md:w-64 xl:w-72 z-40 bg-[#080a16]/78 backdrop-blur-2xl border-r border-white/12 shadow-[8px_0_40px_-12px_rgba(0,0,0,0.75)] select-none"
+      className="hidden md:flex md:flex-col md:fixed md:inset-y-0 md:left-0 md:w-64 xl:w-72 z-40 border-r select-none backdrop-blur-[6px]"
+      style={{
+        background: 'var(--glass-bg-strong)',
+        borderColor: 'var(--glass-border)',
+        boxShadow: 'var(--shadow-card)',
+      }}
     >
       {/* Top Brand Header */}
-      <div className="p-5 pb-4 border-b border-white/10">
+      <div className="p-5 pb-4 border-b" style={{ borderColor: 'var(--glass-border)' }}>
         <div className="flex items-center gap-3 min-w-0">
           <div
-            className="w-10 h-10 rounded-[14px] flex items-center justify-center font-black text-base overflow-hidden shrink-0 border border-white/30"
+            className="btn-solid w-10 h-10 rounded-[14px] flex items-center justify-center font-black text-base overflow-hidden shrink-0 border border-white/30"
             style={{
               background: 'linear-gradient(135deg, var(--a), var(--a2))',
-              boxShadow:
-                '0 8px 20px -4px color-mix(in srgb, var(--a) 60%, transparent), 0 1px 0 rgba(255,255,255,.5) inset',
             }}
           >
             {design.loginLogoUrl ? (
@@ -111,10 +114,10 @@ const DesktopSidebarComponent: React.FC<DesktopSidebarProps> = ({
           </div>
 
           <div className="min-w-0 flex-1">
-            <div className="text-sm font-extrabold tracking-tight text-white truncate">
+            <div className="text-sm font-extrabold tracking-tight text-[var(--text-primary)] truncate">
               {design.loginTitle || 'ADMIN PANEL'}
             </div>
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white/65 mt-0.5 min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)] mt-0.5 min-w-0">
               {isBotConnected ? (
                 <>
                   <span className="lg-dot" />
@@ -122,7 +125,7 @@ const DesktopSidebarComponent: React.FC<DesktopSidebarProps> = ({
                 </>
               ) : (
                 <>
-                  <span className="w-2 h-2 rounded-full bg-white/40 shrink-0" />
+                  <span className="w-2 h-2 rounded-full bg-[var(--text-muted)] shrink-0" />
                   <span className="truncate">Bot Offline</span>
                 </>
               )}
@@ -141,33 +144,34 @@ const DesktopSidebarComponent: React.FC<DesktopSidebarProps> = ({
               type="button"
               onClick={() => onSelectTab(item.id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`tap w-full px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-2.5 text-sm transition-all cursor-pointer border whitespace-nowrap ${
+              className={`tap w-full px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-2.5 text-sm transition-colors cursor-pointer border whitespace-nowrap ${
                 isActive
-                  ? 'text-white font-bold border-white/25 shadow-[0_8px_24px_-6px_color-mix(in_srgb,var(--a)_45%,transparent)]'
-                  : 'text-white/65 hover:text-white font-semibold border-transparent hover:bg-white/[0.06]'
+                  ? 'text-[var(--text-primary)] font-bold border-white/25'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-semibold border-transparent hover:bg-white/[0.06]'
               }`}
               style={
                 isActive
                   ? {
                       background:
-                        'linear-gradient(135deg, color-mix(in srgb, var(--a) 28%, rgba(255,255,255,0.08)), color-mix(in srgb, var(--a2) 18%, rgba(255,255,255,0.04)))',
+                        'linear-gradient(135deg, color-mix(in srgb, var(--a) 24%, transparent), color-mix(in srgb, var(--a2) 14%, transparent))',
+                      borderColor: 'color-mix(in srgb, var(--a) 42%, transparent)',
                     }
                   : undefined
               }
             >
               <span className="flex items-center gap-3 min-w-0">
-                <span className={isActive ? 'text-white drop-shadow-[0_0_8px_rgba(255,255,255,0.65)]' : 'text-white/65'}>
+                <span className={isActive ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'}>
                   {item.icon}
                 </span>
                 <span className="truncate">{item.label}</span>
               </span>
               {typeof item.badge === 'number' && (
                 <span
-                  className={`text-[11px] px-2 py-0.5 rounded-full font-mono tabular-nums shrink-0 ${
-                    isActive
-                      ? 'bg-white/20 text-white border border-white/25'
-                      : 'bg-white/[0.08] text-white/70 border border-white/10'
-                  }`}
+                  className="text-[11px] px-2 py-0.5 rounded-full font-mono tabular-nums shrink-0 border text-[var(--text-primary)]"
+                  style={{
+                    background: 'var(--surface-badge)',
+                    borderColor: 'var(--surface-badge-border)',
+                  }}
                 >
                   {item.badge}
                 </span>
@@ -178,14 +182,14 @@ const DesktopSidebarComponent: React.FC<DesktopSidebarProps> = ({
       </nav>
 
       {/* Bottom Controls & Admin Profile */}
-      <div className="p-3.5 border-t border-white/10 space-y-2.5">
+      <div className="p-3.5 border-t space-y-2.5" style={{ borderColor: 'var(--glass-border)' }}>
         {canSwitchBots && onOpenBotSwitcher && (
           <button
             type="button"
             onClick={onOpenBotSwitcher}
-            className="tap w-full px-3 py-2 rounded-xl border text-xs font-bold text-white flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer hover:brightness-110 transition-all"
+            className="tap w-full px-3 py-2 rounded-xl border text-xs font-bold text-[var(--text-primary)] flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
             style={{
-              background: 'color-mix(in srgb, var(--a) 18%, rgba(255,255,255,0.05))',
+              background: 'color-mix(in srgb, var(--a) 18%, var(--surface-badge))',
               borderColor: 'color-mix(in srgb, var(--a) 45%, transparent)',
             }}
           >
@@ -194,10 +198,16 @@ const DesktopSidebarComponent: React.FC<DesktopSidebarProps> = ({
           </button>
         )}
 
-        <div className="p-2.5 rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-between gap-2">
+        <div
+          className="p-2.5 rounded-2xl border flex items-center justify-between gap-2"
+          style={{
+            background: 'var(--surface-sub)',
+            borderColor: 'var(--glass-border)',
+          }}
+        >
           <div className="min-w-0 flex-1">
-            <div className="text-xs font-bold text-white truncate">{currentUser.name}</div>
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-white/55 truncate">
+            <div className="text-xs font-bold text-[var(--text-primary)] truncate">{currentUser.name}</div>
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] truncate">
               {currentUser.role === 'owner' ? 'Owner' : 'Administrator'}
             </div>
           </div>
@@ -206,7 +216,7 @@ const DesktopSidebarComponent: React.FC<DesktopSidebarProps> = ({
             onClick={onLogout}
             title="Sign Out"
             aria-label="Sign Out"
-            className="tap p-2 rounded-xl bg-rose-500/12 hover:bg-rose-500/25 border border-rose-400/25 text-rose-300 hover:text-rose-200 cursor-pointer shrink-0 transition-colors"
+            className="tap p-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-400 cursor-pointer shrink-0 transition-colors"
           >
             <LogOut className="w-3.5 h-3.5" />
           </button>

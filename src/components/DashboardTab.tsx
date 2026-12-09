@@ -44,10 +44,25 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
   const [liveTodayDeliveries, setLiveTodayDeliveries] = useState<number>(todayDeliveries);
   const [liveFilesToday, setLiveFilesToday] = useState<number>(filesAddedToday);
 
-  const fileItems = useMemo(() => items.filter((i) => i.type === 'file'), [items]);
-  const linkItems = useMemo(() => items.filter((i) => i.type === 'link'), [items]);
-  const totalTriggers = useMemo(() => items.reduce((acc, i) => acc + (i.triggers?.length || 1), 0), [items]);
-  const itemsTotalDeliveries = useMemo(() => items.reduce((acc, i) => acc + (i.deliveryCount || 0), 0), [items]);
+  const { fileCount, linkCount, totalTriggers, itemsTotalDeliveries } = useMemo(() => {
+    let files = 0;
+    let links = 0;
+    let triggers = 0;
+    let deliveries = 0;
+    for (let idx = 0; idx < items.length; idx++) {
+      const i = items[idx];
+      if (i.type === 'file') files++;
+      else if (i.type === 'link') links++;
+      triggers += i.triggers?.length || 1;
+      deliveries += i.deliveryCount || 0;
+    }
+    return {
+      fileCount: files,
+      linkCount: links,
+      totalTriggers: triggers,
+      itemsTotalDeliveries: deliveries,
+    };
+  }, [items]);
   const [liveTotalDeliveries, setLiveTotalDeliveries] = useState<number>(itemsTotalDeliveries);
 
   useEffect(() => {
@@ -69,6 +84,7 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
     let isMounted = true;
 
     const pollLiveStats = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const stats = await api.getStats();
         if (isMounted && stats) {
@@ -87,7 +103,7 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
     };
 
     pollLiveStats();
-    const interval = setInterval(pollLiveStats, 4000);
+    const interval = setInterval(pollLiveStats, 5000);
 
     return () => {
       isMounted = false;
@@ -103,8 +119,8 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
   const animatedOnline = useCountUp(liveOnline, 620);
   const animatedOffline = useCountUp(liveOffline, 620);
   const animatedPercent = useCountUp(targetOnlinePercent, 700);
-  const animatedFiles = useCountUp(fileItems.length, 550);
-  const animatedLinks = useCountUp(linkItems.length, 550);
+  const animatedFiles = useCountUp(fileCount, 550);
+  const animatedLinks = useCountUp(linkCount, 550);
   const animatedTriggers = useCountUp(totalTriggers, 550);
   const animatedDeliveries = useCountUp(liveTotalDeliveries, 650);
   const animatedTodayDeliveries = useCountUp(liveTodayDeliveries, 620);
@@ -123,7 +139,7 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
     <div className="space-y-4 md:space-y-5 pb-28 md:pb-8">
       {/* Bot Users Hero Card */}
       <div
-        className="glass lg-hero lg-rise space-y-3.5 text-white"
+        className="glass lg-hero lg-rise space-y-3.5 text-[var(--text-primary)]"
         style={{ '--i': 0 } as React.CSSProperties}
       >
         <div className="flex items-center justify-between gap-2">
@@ -133,7 +149,7 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
             className="lg-chip tap cursor-pointer hover:bg-white/15"
             title="Open Users Management"
           >
-            <Users className="w-3.5 h-3.5 text-white/90" />
+            <Users className="w-3.5 h-3.5" />
             <span>Bot Users</span>
           </button>
 
@@ -144,7 +160,7 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
             title="Live user activity"
           >
             <span className="lg-dot" />
-            <span className="text-white">Live</span>
+            <span>Live</span>
           </button>
         </div>
 
@@ -156,16 +172,16 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
         >
           <div className="min-w-0 flex-1">
             <div className="lg-big">{animatedTotalUsers.toLocaleString()}</div>
-            <div className="text-[11px] font-bold uppercase tracking-wider text-white/60 mt-1.5">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] mt-1.5">
               Total Users
             </div>
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mt-2.5 tabular-nums">
-              <span className="inline-flex items-center gap-1.5 sm:gap-2 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-[11.5px] xs:text-[12.5px] font-bold text-emerald-300 shadow-[0_0_16px_rgba(52,211,153,0.16)]">
-                <span className="w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_#34d399] animate-pulse shrink-0" />
+              <span className="inline-flex items-center gap-1.5 sm:gap-2 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11.5px] xs:text-[12.5px] font-bold text-emerald-300">
+                <span className="w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-full bg-emerald-500 shrink-0" />
                 <span>{animatedOnline.toLocaleString()} Online</span>
               </span>
-              <span className="inline-flex items-center gap-1.5 sm:gap-2 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-rose-500/15 border border-rose-400/35 text-[11.5px] xs:text-[12.5px] font-bold text-rose-300 shadow-[0_0_16px_rgba(244,63,94,0.16)]">
-                <span className="w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-full bg-rose-500 shadow-[0_0_10px_#f43f5e] shrink-0" />
+              <span className="inline-flex items-center gap-1.5 sm:gap-2 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-rose-500/15 border border-rose-500/35 text-[11.5px] xs:text-[12.5px] font-bold text-rose-300">
+                <span className="w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-full bg-rose-500 shrink-0" />
                 <span>{animatedOffline.toLocaleString()} Offline</span>
               </span>
             </div>
@@ -175,7 +191,7 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
             <svg viewBox="0 0 100 100" aria-hidden="true">
               <defs>
                 <linearGradient id="lg-ring-grad" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stopColor="#34d3ee" />
+                  <stop offset="0%" stopColor="var(--a3)" />
                   <stop offset="50%" stopColor="var(--a)" />
                   <stop offset="100%" stopColor="var(--a2)" />
                 </linearGradient>
@@ -190,10 +206,10 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
               />
             </svg>
             <div className="absolute text-center pointer-events-none">
-              <b className="block text-[14px] xs:text-[17px] font-extrabold text-white tabular-nums leading-tight">
+              <b className="block text-[14px] xs:text-[17px] font-extrabold text-[var(--text-primary)] tabular-nums leading-tight">
                 {animatedPercent}%
               </b>
-              <span className="block text-[8.5px] xs:text-[9.5px] font-bold uppercase tracking-wider text-white/60 mt-0.5">
+              <span className="block text-[8.5px] xs:text-[9.5px] font-bold uppercase tracking-wider text-[var(--text-muted)] mt-0.5">
                 Online
               </span>
             </div>
@@ -229,10 +245,10 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
           >
             <FileText className="w-4 h-4 text-sky-300" />
           </div>
-          <div className="text-[24px] font-extrabold tracking-tight text-white tabular-nums leading-tight mt-0.5">
+          <div className="text-[24px] font-extrabold tracking-tight text-[var(--text-primary)] tabular-nums leading-tight mt-0.5">
             {animatedFiles}
           </div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-white/60">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
             Files
           </div>
         </button>
@@ -247,16 +263,16 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
           <div
             className="lg-tile"
             style={{
-              background: 'color-mix(in srgb, #c084fc 22%, rgba(255,255,255,.06))',
+              background: 'color-mix(in srgb, #c084fc 18%, var(--surface-badge))',
               '--c': 'rgba(192,132,252,0.45)',
             } as React.CSSProperties}
           >
-            <Link2 className="w-4 h-4 text-purple-300" />
+            <Link2 className="w-4 h-4 text-purple-400" />
           </div>
-          <div className="text-[24px] font-extrabold tracking-tight text-white tabular-nums leading-tight mt-0.5">
+          <div className="text-[24px] font-extrabold tracking-tight text-[var(--text-primary)] tabular-nums leading-tight mt-0.5">
             {animatedLinks}
           </div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-white/60">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
             Links
           </div>
         </button>
@@ -271,18 +287,18 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
           <div
             className="lg-tile"
             style={{
-              background: 'color-mix(in srgb, #f472b6 22%, rgba(255,255,255,.06))',
+              background: 'color-mix(in srgb, #f472b6 18%, var(--surface-badge))',
               '--c': 'rgba(244,114,182,0.45)',
             } as React.CSSProperties}
           >
-            <Hash className="w-4 h-4 text-pink-300" />
+            <Hash className="w-4 h-4 text-pink-400" />
           </div>
-          <div className="text-[24px] font-extrabold tracking-tight text-white tabular-nums leading-tight mt-0.5">
+          <div className="text-[24px] font-extrabold tracking-tight text-[var(--text-primary)] tabular-nums leading-tight mt-0.5">
             {animatedTriggers}
           </div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-white/60 flex items-center justify-between gap-1 w-full min-w-0">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] flex items-center justify-between gap-1 w-full min-w-0">
             <span className="truncate">Filters</span>
-            <span className="text-[9.5px] xs:text-[10px] text-white/50 shrink-0 whitespace-nowrap">Manage →</span>
+            <span className="text-[9.5px] xs:text-[10px] text-[var(--text-secondary)] shrink-0 whitespace-nowrap">Manage →</span>
           </div>
         </button>
 
@@ -295,20 +311,20 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
             <div
               className="lg-tile shrink-0"
               style={{
-                background: 'color-mix(in srgb, #34d3ee 22%, rgba(255,255,255,.06))',
+                background: 'color-mix(in srgb, #34d3ee 18%, var(--surface-badge))',
                 '--c': 'rgba(52,211,238,0.45)',
               } as React.CSSProperties}
             >
-              <Sparkles className="w-4 h-4 text-cyan-300" />
+              <Sparkles className="w-4 h-4 text-cyan-400" />
             </div>
-            <span className="text-[10.5px] font-bold text-cyan-300 tabular-nums whitespace-nowrap px-2 py-0.5 rounded-lg bg-cyan-500/15 border border-cyan-400/25">
+            <span className="text-[10.5px] font-bold text-cyan-300 tabular-nums whitespace-nowrap px-2 py-0.5 rounded-lg bg-cyan-500/15 border border-cyan-500/30">
               +{animatedTodayDeliveries.toLocaleString()} today
             </span>
           </div>
-          <div className="text-[24px] font-extrabold tracking-tight text-white tabular-nums leading-tight mt-0.5">
+          <div className="text-[24px] font-extrabold tracking-tight text-[var(--text-primary)] tabular-nums leading-tight mt-0.5">
             {animatedDeliveries.toLocaleString()}
           </div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-white/60">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
             Deliveries
           </div>
         </div>
@@ -323,16 +339,16 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
           <div
             className="lg-tile"
             style={{
-              background: 'color-mix(in srgb, #34d399 22%, rgba(255,255,255,.06))',
+              background: 'color-mix(in srgb, #34d399 18%, var(--surface-badge))',
               '--c': 'rgba(52,211,153,0.45)',
             } as React.CSSProperties}
           >
-            <FilePlus2 className="w-4 h-4 text-emerald-300" />
+            <FilePlus2 className="w-4 h-4 text-emerald-400" />
           </div>
-          <div className="text-[24px] font-extrabold tracking-tight text-white tabular-nums leading-tight mt-0.5">
+          <div className="text-[24px] font-extrabold tracking-tight text-[var(--text-primary)] tabular-nums leading-tight mt-0.5">
             {animatedFilesToday.toLocaleString()}
           </div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-white/60">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
             Files Added Today
           </div>
         </button>
@@ -347,16 +363,16 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
           <div
             className="lg-tile"
             style={{
-              background: 'color-mix(in srgb, #f43f5e 22%, rgba(255,255,255,.06))',
+              background: 'color-mix(in srgb, #f43f5e 18%, var(--surface-badge))',
               '--c': 'rgba(244,63,94,0.45)',
             } as React.CSSProperties}
           >
-            <Ban className="w-4 h-4 text-rose-300" />
+            <Ban className="w-4 h-4 text-rose-400" />
           </div>
-          <div className="text-[24px] font-extrabold tracking-tight text-white tabular-nums leading-tight mt-0.5">
+          <div className="text-[24px] font-extrabold tracking-tight text-[var(--text-primary)] tabular-nums leading-tight mt-0.5">
             {animatedBannedUsers.toLocaleString()}
           </div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-white/60">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
             Banned Users
           </div>
         </button>
@@ -372,17 +388,17 @@ const DashboardTabComponent: React.FC<DashboardTabProps> = ({
             <div
               className="lg-tile shrink-0"
               style={{
-                background: 'color-mix(in srgb, #818cf8 22%, rgba(255,255,255,.06))',
-                '--c': 'rgba(129,140,248,0.45)',
+                background: 'color-mix(in srgb, #60a5fa 18%, var(--surface-badge))',
+                '--c': 'rgba(96,165,250,0.45)',
               } as React.CSSProperties}
             >
-              <UserPlus className="w-4 h-4 text-indigo-300" />
+              <UserPlus className="w-4 h-4 text-blue-400" />
             </div>
-            <div className="text-[11px] font-bold uppercase tracking-wider text-white/60 truncate">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] truncate">
               Today Joined
             </div>
           </div>
-          <div className="text-[24px] font-extrabold tracking-tight text-white tabular-nums leading-tight shrink-0">
+          <div className="text-[24px] font-extrabold tracking-tight text-[var(--text-primary)] tabular-nums leading-tight shrink-0">
             {animatedTodayJoined.toLocaleString()}
           </div>
         </button>

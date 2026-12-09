@@ -4,6 +4,7 @@ import {
   AdminUser, MessageTemplate, BotSettings, ModerationDurationPreset, UserReportRecord, FraudKeywordRule, JoinRequestRecord, AllowedChatEntry, KeyPoolRecord, KeyPoolMode, KeyGeneratorCharType, GuestAccountRecord, InlineButtonConfig, InlineButtonActionType, InlineButtonStyle, InlineButtonPlacement, AIProviderType, AIProviderClientConfig, AIConfigResponse, AIInstructionRule, AIMemoryCategory, AIMemoryEntry, BotUserRecord, api 
 } from '../lib/api';
 import { toast } from '../lib/toast';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { 
   MessageSquare, Users, Trash2, Settings, LogOut, 
   ChevronRight, Edit2, Check, RefreshCw, Plus, Minus, Shield, Send, Sparkles, X, CheckCircle2, AlertCircle, Clock, Smile, Wifi,
@@ -72,6 +73,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   // Broadcast state
   const [broadcastUsersCount, setBroadcastUsersCount] = useState<number>(0);
   const [broadcastUsersList, setBroadcastUsersList] = useState<BotUserRecord[]>([]);
+  const [broadcastUsersLimit, setBroadcastUsersLimit] = useState<number>(20);
   const [broadcastTargetMode, setBroadcastTargetMode] = useState<'all' | 'specific'>('all');
   const [broadcastTargetInput, setBroadcastTargetInput] = useState<string>('');
   const [broadcastMediaType, setBroadcastMediaType] = useState<'text' | 'photo' | 'video' | 'audio' | 'voice'>('text');
@@ -92,6 +94,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   const [reportsList, setReportsList] = useState<UserReportRecord[]>([]);
   const [reportsLoading, setReportsLoading] = useState<boolean>(false);
   const [reportFilter, setReportFilter] = useState<'all' | 'pending' | 'resolved' | 'dismissed'>('all');
+  const [reportsLimit, setReportsLimit] = useState<number>(30);
   const [reportActionLoading, setReportActionLoading] = useState<string | null>(null);
 
   const [fraudRulesList, setFraudRulesList] = useState<FraudKeywordRule[]>([]);
@@ -127,6 +130,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   const [keyGenDurationValue, setKeyGenDurationValue] = useState<string>('24');
   const [keyGenCreating, setKeyGenCreating] = useState<boolean>(false);
   const [expandedKeyPoolId, setExpandedKeyPoolId] = useState<string | null>(null);
+  const [keyPoolKeysLimit, setKeyPoolKeysLimit] = useState<number>(30);
   const [editingKeyPool, setEditingKeyPool] = useState<KeyPoolRecord | null>(null);
   const [editKeyTitle, setEditKeyTitle] = useState<string>('');
   const [editKeyText, setEditKeyText] = useState<string>('');
@@ -189,6 +193,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   const [aiMemoryLoading, setAiMemoryLoading] = useState<boolean>(false);
   const [aiMemoryCategory, setAiMemoryCategory] = useState<AIMemoryCategory | 'all'>('all');
   const [aiMemorySearch, setAiMemorySearch] = useState<string>('');
+  const debouncedAiMemorySearch = useDebouncedValue(aiMemorySearch, 250);
+  const [aiMemoryVisibleCount, setAiMemoryVisibleCount] = useState<number>(30);
   const [showAIProviderForm, setShowAIProviderForm] = useState<boolean>(false);
   const [editingAIProviderId, setEditingAIProviderId] = useState<string | null>(null);
   const [aiFormName, setAiFormName] = useState<string>('');
@@ -718,17 +724,32 @@ export const MoreTab: React.FC<MoreTabProps> = ({
         loadAIMemory();
       }
     }
-    // Refresh user count & list for broadcast
-    api.getUsers().then(users => {
-      setBroadcastUsersCount(users.filter(u => !u.isBanned).length || users.length);
-      setBroadcastUsersList(users);
-    }).catch(() => {});
+    // Refresh user count & list only on menu or broadcast view
+    if (subView === 'menu' || subView === 'broadcast') {
+      api.getUsers().then(users => {
+        setBroadcastUsersCount(users.filter(u => !u.isBanned).length || users.length);
+        setBroadcastUsersList(users);
+      }).catch(() => {});
+    }
+    if (subView === 'reports') setReportsLimit(30);
+    if (subView === 'broadcast') setBroadcastUsersLimit(20);
   }, [subView]);
+
+  useEffect(() => {
+    setKeyPoolKeysLimit(30);
+  }, [expandedKeyPoolId]);
+
+  useEffect(() => {
+    setAiMemoryVisibleCount(30);
+    if (subView === 'ai_management' && aiSubTab === 'memory') {
+      loadAIMemory(aiMemoryCategory, debouncedAiMemorySearch);
+    }
+  }, [subView, aiSubTab, aiMemoryCategory, debouncedAiMemorySearch]);
 
   useEffect(() => {
     if (subView !== 'ai_management' || aiSubTab !== 'providers') return;
     const timer = setInterval(() => {
-      if (!showAIProviderForm && !aiSaving && aiTestingId === null) {
+      if ((typeof document === 'undefined' || !document.hidden) && !showAIProviderForm && !aiSaving && aiTestingId === null) {
         loadAIConfig(true);
       }
     }, 5000);
@@ -2022,11 +2043,11 @@ export const MoreTab: React.FC<MoreTabProps> = ({
     return createPortal(
       <div
         onClick={() => !btnSaving && setInlineModalOpen(false)}
-        className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/85 backdrop-blur-md overflow-y-auto overscroll-contain animate-in fade-in duration-200"
+        className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overflow-y-auto overscroll-contain"
       >
         <div
           onClick={(e) => e.stopPropagation()}
-          className="glass-panel w-full max-w-lg md:max-w-2xl max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl p-4 sm:p-5 border border-sky-500/35 shadow-[0_0_50px_-10px_rgba(56,189,248,0.28),0_25px_50px_-12px_rgba(0,0,0,0.95)] space-y-4 my-auto relative animate-in zoom-in-95 duration-200"
+          className="glass-panel w-full max-w-lg md:max-w-2xl max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl p-4 sm:p-5 border border-sky-500/35 space-y-4 my-auto relative"
         >
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-800">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -2379,11 +2400,11 @@ export const MoreTab: React.FC<MoreTabProps> = ({
       <div
         ref={modalScrollRef}
         onClick={() => setEditingTemplate(null)}
-        className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/85 backdrop-blur-md overflow-y-auto overscroll-contain animate-in fade-in duration-200"
+        className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overflow-y-auto overscroll-contain"
       >
         <div
           onClick={(e) => e.stopPropagation()}
-          className="glass-panel w-full max-w-lg md:max-w-2xl max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl p-4 sm:p-5 border border-red-500/35 shadow-[0_0_50px_-10px_rgba(239,68,68,0.35),0_25px_50px_-12px_rgba(0,0,0,0.95)] space-y-4 my-auto relative animate-in zoom-in-95 duration-200"
+          className="glass-panel w-full max-w-lg md:max-w-2xl max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl p-4 sm:p-5 border border-red-500/35 space-y-4 my-auto relative"
         >
           {/* Subtle top border glow */}
           <div
@@ -3129,11 +3150,11 @@ export const MoreTab: React.FC<MoreTabProps> = ({
         {/* Smooth Animated Admin Details Popup */}
         {showAdminDetailsPopup && createPortal(
           <div 
-            className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/75 backdrop-blur-md animate-in fade-in duration-200"
+            className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/75 backdrop-blur-[6px]"
             onClick={() => setShowAdminDetailsPopup(false)}
           >
             <div 
-              className="glass-panel w-full max-w-sm max-h-[90dvh] overflow-y-auto overscroll-contain rounded-[24px] p-4 sm:p-5 text-white relative animate-in zoom-in-95 duration-200"
+              className="glass-panel w-full max-w-sm max-h-[90dvh] overflow-y-auto overscroll-contain rounded-[24px] p-4 sm:p-5 text-white relative"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Header Title */}
@@ -4288,11 +4309,11 @@ export const MoreTab: React.FC<MoreTabProps> = ({
         {showAddAdmin && createPortal(
           <div
             onClick={() => setShowAddAdmin(false)}
-            className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/85 backdrop-blur-md overflow-y-auto overscroll-contain animate-in fade-in duration-200"
+            className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overflow-y-auto overscroll-contain"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="glass-panel w-full max-w-lg md:max-w-2xl lg:max-w-3xl max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl p-4 sm:p-5 border border-sky-500/35 shadow-[0_0_50px_-10px_rgba(14,165,233,0.35),0_25px_50px_-12px_rgba(0,0,0,0.95)] space-y-4 my-auto relative animate-in zoom-in-95 duration-200"
+              className="glass-panel w-full max-w-lg md:max-w-2xl lg:max-w-3xl max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl p-4 sm:p-5 border border-sky-500/35 space-y-4 my-auto relative"
             >
               <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-800">
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -4488,11 +4509,11 @@ export const MoreTab: React.FC<MoreTabProps> = ({
         {editingAdmin && createPortal(
           <div
             onClick={() => setEditingAdmin(null)}
-            className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/85 backdrop-blur-md overflow-y-auto overscroll-contain animate-in fade-in duration-200"
+            className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overflow-y-auto overscroll-contain"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="glass-panel w-full max-w-lg md:max-w-2xl lg:max-w-3xl max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl p-4 sm:p-5 border border-blue-500/35 shadow-[0_0_50px_-10px_rgba(59,130,246,0.35),0_25px_50px_-12px_rgba(0,0,0,0.95)] space-y-4 my-auto relative animate-in zoom-in-95 duration-200"
+              className="glass-panel w-full max-w-lg md:max-w-2xl lg:max-w-3xl max-h-[90dvh] overflow-y-auto overscroll-contain rounded-3xl p-4 sm:p-5 border border-blue-500/35 space-y-4 my-auto relative"
             >
               <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-800">
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -6451,31 +6472,45 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                   placeholder="e.g. 123456789, 987654321, @username"
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-sky-500 placeholder:text-zinc-600"
                 />
-                {broadcastUsersList.length > 0 && (
-                  <div className="space-y-1">
-                    <span className="text-[10px] text-zinc-500 font-semibold">Quick Pick Users:</span>
-                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-                      {broadcastUsersList.filter((u) => !u.isBanned).slice(0, 20).map((u) => {
-                        const selected = parseBroadcastTargetTokens(broadcastTargetInput).includes(u.id);
-                        const label = [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || u.username || u.id;
-                        return (
-                          <button
-                            key={u.id}
-                            type="button"
-                            onClick={() => handleToggleQuickPickUser(u.id)}
-                            className={`px-2 py-1 rounded-lg text-[10px] font-medium border transition-colors cursor-pointer ${
-                              selected
-                                ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
-                                : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white'
-                            }`}
-                          >
-                            {label} ({u.id})
-                          </button>
-                        );
-                      })}
+                {broadcastUsersList.length > 0 && (() => {
+                  const eligibleBroadcastUsers = broadcastUsersList.filter((u) => !u.isBanned);
+                  const visiblePickUsers = eligibleBroadcastUsers.slice(0, broadcastUsersLimit);
+                  const hasMorePickUsers = eligibleBroadcastUsers.length > visiblePickUsers.length;
+                  return (
+                    <div className="space-y-1.5">
+                      <span className="text-[10px] text-zinc-500 font-semibold">Quick Pick Users ({eligibleBroadcastUsers.length}):</span>
+                      <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                        {visiblePickUsers.map((u) => {
+                          const selected = parseBroadcastTargetTokens(broadcastTargetInput).includes(u.id);
+                          const label = [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || u.username || u.id;
+                          return (
+                            <button
+                              key={u.id}
+                              type="button"
+                              onClick={() => handleToggleQuickPickUser(u.id)}
+                              className={`px-2 py-1 rounded-lg text-[10px] font-medium border transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                                  : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {label} ({u.id})
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {hasMorePickUsers && (
+                        <button
+                          type="button"
+                          onClick={() => setBroadcastUsersLimit((prev) => prev + 30)}
+                          className="text-[10px] font-semibold text-sky-300 hover:underline cursor-pointer"
+                        >
+                          Show more users ({eligibleBroadcastUsers.length - visiblePickUsers.length} remaining)
+                        </button>
+                      )}
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
             )}
           </div>
@@ -6987,10 +7022,10 @@ export const MoreTab: React.FC<MoreTabProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-start">
-            {filteredReports.map((report) => (
+            {filteredReports.slice(0, reportsLimit).map((report) => (
               <div
                 key={report.id}
-                className="p-4 rounded-2xl glass-panel border border-zinc-800 hover:border-zinc-700 transition-all space-y-3"
+                className="p-4 rounded-2xl glass-panel border border-zinc-800 hover:border-zinc-700 transition-colors space-y-3"
               >
                 {/* Header: Status and timestamp */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -7101,6 +7136,17 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 </div>
               </div>
             ))}
+            {filteredReports.length > reportsLimit && (
+              <div className="lg:col-span-2 flex items-center justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => setReportsLimit((prev) => prev + 30)}
+                  className="tap px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-xs font-bold text-white cursor-pointer"
+                >
+                  Load More Reports ({filteredReports.length - reportsLimit} left)
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -8661,26 +8707,39 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                             : 'No keys generated yet.'}
                         </div>
                       ) : (
-                        (pool.keys || []).map((k, idx) => (
-                          <div
-                            key={k.id}
-                            className="px-2.5 py-1.5 rounded-xl bg-zinc-950/90 border border-zinc-800/80 flex items-center justify-between gap-2 text-[11px]"
-                          >
-                            <div className="flex items-center gap-2 min-w-0 flex-1">
-                              <span className="text-zinc-500 font-mono shrink-0">#{idx + 1}</span>
-                              <code className="font-mono text-white truncate">{k.value}</code>
+                        <>
+                          {(pool.keys || []).slice(0, keyPoolKeysLimit).map((k, idx) => (
+                            <div
+                              key={k.id}
+                              className="px-2.5 py-1.5 rounded-xl bg-zinc-950/90 border border-zinc-800/80 flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                <span className="text-zinc-500 font-mono shrink-0">#{idx + 1}</span>
+                                <code className="font-mono text-white truncate">{k.value}</code>
+                              </div>
+                              {k.claimedBy ? (
+                                <span className="text-[10px] px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 border border-rose-500/25 font-mono shrink-0">
+                                  Claimed by {k.claimedByUsername ? `@${k.claimedByUsername}` : k.claimedBy}
+                                </span>
+                              ) : (
+                                <span className="text-[10px] px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 font-semibold shrink-0">
+                                  Available
+                                </span>
+                              )}
                             </div>
-                            {k.claimedBy ? (
-                              <span className="text-[10px] px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 border border-rose-500/25 font-mono shrink-0">
-                                Claimed by {k.claimedByUsername ? `@${k.claimedByUsername}` : k.claimedBy}
-                              </span>
-                            ) : (
-                              <span className="text-[10px] px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 font-semibold shrink-0">
-                                Available
-                              </span>
-                            )}
-                          </div>
-                        ))
+                          ))}
+                          {(pool.keys || []).length > keyPoolKeysLimit && (
+                            <div className="pt-1 flex justify-center">
+                              <button
+                                type="button"
+                                onClick={() => setKeyPoolKeysLimit((prev) => prev + 30)}
+                                className="px-3 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-[11px] text-zinc-200 hover:text-white cursor-pointer"
+                              >
+                                Show more ({(pool.keys || []).length - keyPoolKeysLimit} left)
+                              </button>
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
                   )}
@@ -8759,7 +8818,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
         {/* Edit Key Pool Modal */}
         {editingKeyPool && createPortal(
           <div
-            className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-200"
+            className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-[6px]"
             onClick={() => setEditingKeyPool(null)}
           >
             <form
@@ -10562,11 +10621,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                   <input
                     type="text"
                     value={aiMemorySearch}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setAiMemorySearch(val);
-                      loadAIMemory(aiMemoryCategory, val);
-                    }}
+                    onChange={(e) => setAiMemorySearch(e.target.value)}
                     placeholder="Search user, file, action..."
                     className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-violet-400"
                   />
@@ -10587,10 +10642,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                   <button
                     key={cat.id}
                     type="button"
-                    onClick={() => {
-                      setAiMemoryCategory(cat.id);
-                      loadAIMemory(cat.id, aiMemorySearch);
-                    }}
+                    onClick={() => setAiMemoryCategory(cat.id)}
                     className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
                       aiMemoryCategory === cat.id
                         ? 'bg-violet-500 text-white border-violet-400'
@@ -10613,7 +10665,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 </div>
               ) : (
                 <div className="space-y-2 max-h-[480px] overflow-y-auto pr-1">
-                  {aiMemoryEntries.map((entry) => {
+                  {aiMemoryEntries.slice(0, aiMemoryVisibleCount).map((entry) => {
                     const badgeStyle =
                       entry.category === 'user_join'
                         ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/25'
@@ -10663,6 +10715,17 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                       </div>
                     );
                   })}
+                  {aiMemoryEntries.length > aiMemoryVisibleCount && (
+                    <div className="pt-1 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => setAiMemoryVisibleCount((prev) => prev + 30)}
+                        className="tap px-4 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        Load More Events ({aiMemoryEntries.length - aiMemoryVisibleCount} left)
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

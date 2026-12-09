@@ -167,39 +167,38 @@ export const BotSwitcherModal: React.FC<BotSwitcherModalProps> = ({
   const modalContent = (
     <div 
       onClick={onClose}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/85 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px]"
     >
       <div 
-        className="w-full max-w-md md:max-w-3xl max-h-[90dvh] flex flex-col rounded-3xl glass-water-card border border-white/20 p-4 sm:p-5 shadow-[0_20px_60px_rgba(0,0,0,0.9),0_0_30px_rgba(239,68,68,0.25)] text-white relative animate-in zoom-in-95 duration-200 overflow-hidden"
+        className="w-full max-w-md md:max-w-3xl max-h-[90dvh] flex flex-col rounded-3xl glass-water-card border p-4 sm:p-5 text-[var(--text-primary)] relative overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 pb-3.5 border-b border-white/10 shrink-0">
+        <div className="flex items-center justify-between gap-2 pb-3.5 border-b shrink-0" style={{ borderColor: 'var(--glass-border)' }}>
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div
-              className="lg-tile w-10 h-10 rounded-2xl text-white shrink-0"
+              className="btn-solid lg-tile w-10 h-10 rounded-2xl text-white shrink-0"
               style={{
                 background: 'linear-gradient(135deg, var(--a), var(--a2))',
-                '--c': 'rgba(124,156,255,0.45)',
               } as React.CSSProperties}
             >
               <Bot className="w-5 h-5 text-white" />
             </div>
             <div className="min-w-0 flex-1">
-              <h2 className="text-base font-bold text-white flex items-center flex-wrap gap-1.5 leading-tight">
+              <h2 className="text-base font-bold text-[var(--text-primary)] flex items-center flex-wrap gap-1.5 leading-tight">
                 <span>Switch Telegram Bot</span>
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-white/90 font-mono font-semibold border border-white/20 shrink-0">
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-[var(--text-primary)] font-mono font-semibold border border-white/20 shrink-0">
                   {bots.filter(b => b.status !== 'stopped').length}/{bots.length} Running
                 </span>
               </h2>
-              <p className="text-[11px] text-white/60 truncate">
+              <p className="text-[11px] text-[var(--text-muted)] truncate">
                 Isolated database for each bot instance
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="tap w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white/70 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+            className="tap w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -210,17 +209,17 @@ export const BotSwitcherModal: React.FC<BotSwitcherModalProps> = ({
           {/* Active Bot Summary Banner */}
           <div className="glass p-3 rounded-2xl flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-[10px] uppercase font-bold tracking-wider" style={{ color: 'var(--a3)' }}>
+              <div className="text-[10px] uppercase font-bold tracking-wider" style={{ color: 'var(--a)' }}>
                 Active Dashboard Target
               </div>
-              <div className="text-sm font-bold text-white truncate flex items-center gap-1.5 mt-0.5">
+              <div className="text-sm font-bold text-[var(--text-primary)] truncate flex items-center gap-1.5 mt-0.5">
                 <span className="lg-dot shrink-0" />
                 <span className="truncate">
                   {bots.find(b => b.id === activeBotId)?.name || currentBotUsername || 'Primary Bot'}
                 </span>
               </div>
             </div>
-            <span className="text-[10px] px-2.5 py-1 rounded-full bg-white/10 text-white/90 border border-white/15 font-mono shrink-0">
+            <span className="text-[10px] px-2.5 py-1 rounded-full bg-white/10 text-[var(--text-primary)] border border-white/15 font-mono shrink-0">
               ID: {activeBotId === 'main' ? 'main' : activeBotId.replace(/^clone_/i, '').replace(/[:_-]/g, '')}
             </span>
           </div>
@@ -242,9 +241,9 @@ export const BotSwitcherModal: React.FC<BotSwitcherModalProps> = ({
                 return (
                   <div
                     key={bot.id}
-                    className={`p-3.5 rounded-2xl border transition-all card-interactive ${
+                    className={`p-3.5 rounded-2xl border transition-colors ${
                       isActive
-                        ? 'bg-red-500/15 border-red-500/50 shadow-[0_0_20px_rgba(239,68,68,0.25)] backdrop-blur-xl'
+                        ? 'bg-red-500/15 border-red-500/50 backdrop-blur-[6px]'
                         : 'glass-water-card'
                     }`}
                   >
@@ -252,7 +251,7 @@ export const BotSwitcherModal: React.FC<BotSwitcherModalProps> = ({
                       <div className="flex items-center gap-3 min-w-0">
                         <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                           isActive
-                            ? 'bg-red-500 text-white shadow-md shadow-red-500/40'
+                            ? 'btn-solid bg-red-500 text-white'
                             : 'bg-white/10 text-zinc-300'
                         }`}>
                           <Bot className="w-5 h-5" />
@@ -300,7 +299,7 @@ export const BotSwitcherModal: React.FC<BotSwitcherModalProps> = ({
                           <button
                             type="button"
                             onClick={() => handleSelectBot(bot)}
-                            className="px-3 py-1 rounded-xl bg-white/10 hover:bg-red-500 text-white text-xs font-semibold border border-white/20 hover:border-red-500 transition-all cursor-pointer active:scale-95 shadow-sm"
+                            className="px-3 py-1 rounded-xl bg-white/10 hover:bg-red-500 text-[var(--text-primary)] hover:text-white text-xs font-semibold border border-white/20 hover:border-red-500 transition-colors cursor-pointer"
                           >
                             Switch
                           </button>
@@ -338,7 +337,7 @@ export const BotSwitcherModal: React.FC<BotSwitcherModalProps> = ({
                         </div>
                       ) : (
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                           <span className="text-[10px] text-emerald-400 font-medium">
                             {bot.isMain ? 'Running' : 'Running Isolated'}
                           </span>

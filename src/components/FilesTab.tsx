@@ -1,7 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { ItemRecord, ItemFileEntry, TriggerType, OpenMode, AdminUser, DesignConfig, api } from '../lib/api';
 import { toast } from '../lib/toast';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { 
   FileText, Link2, Plus, Search, Edit2, Trash2, 
   Sparkles, Check, X, ArrowRight, ArrowLeft, Globe, Smartphone,
@@ -31,6 +32,8 @@ interface MultiFileEntry {
   previewUrl?: string;
 }
 
+const PAGE_SIZE = 30;
+
 const FilesTabComponent: React.FC<FilesTabProps> = ({
   items,
   currentUser,
@@ -40,7 +43,13 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
 }) => {
   const [filter, setFilter] = useState<'all' | 'file' | 'link' | 'temporary' | 'permanent' | 'text'>('all');
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 180);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [filter, debouncedSearch]);
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -731,15 +740,35 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
     }
   };
 
+  const itemCounts = useMemo(() => {
+    let files = 0;
+    let text = 0;
+    let temporary = 0;
+    let permanent = 0;
+    let links = 0;
+    for (let idx = 0; idx < items.length; idx++) {
+      const i = items[idx];
+      if (i.isTextOnly) text++;
+      if (i.type === 'file') {
+        if (!i.isTextOnly) files++;
+        if (i.retentionType === 'temporary') temporary++;
+        else permanent++;
+      } else if (i.type === 'link') {
+        links++;
+      }
+    }
+    return { all: items.length, files, text, temporary, permanent, links };
+  }, [items]);
+
   const filteredItems = useMemo(() => {
+    const q = debouncedSearch.trim().toLowerCase();
     const filtered = items.filter((item) => {
       if (filter === 'file' && (item.type !== 'file' || item.isTextOnly)) return false;
       if (filter === 'text' && !item.isTextOnly) return false;
       if (filter === 'link' && item.type !== 'link') return false;
       if (filter === 'temporary' && (item.type !== 'file' || item.retentionType !== 'temporary')) return false;
       if (filter === 'permanent' && (item.type !== 'file' || item.retentionType === 'temporary')) return false;
-      if (!search.trim()) return true;
-      const q = search.toLowerCase();
+      if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
         item.rawKeyword.toLowerCase().includes(q) ||
@@ -753,7 +782,10 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
       if (timeB !== timeA) return timeB - timeA;
       return String(b.id || '').localeCompare(String(a.id || ''));
     });
-  }, [items, filter, search]);
+  }, [items, filter, debouncedSearch]);
+
+  const visibleItems = useMemo(() => filteredItems.slice(0, visibleCount), [filteredItems, visibleCount]);
+  const remainingCount = Math.max(0, filteredItems.length - visibleItems.length);
 
   return (
     <div className="space-y-4 pb-28 md:pb-8">
@@ -766,7 +798,7 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search files, links, triggers..."
-            className="w-full bg-white/[0.06] backdrop-blur-xl border border-white/15 rounded-2xl py-2.5 pl-9 pr-3 text-xs text-white placeholder:text-white/45 focus:outline-none focus:border-white/40 transition-colors"
+            className="w-full bg-white/[0.06] backdrop-blur-[6px] border border-white/15 rounded-2xl py-2.5 pl-9 pr-3 text-xs text-white placeholder:text-white/45 focus:outline-none focus:border-white/40 transition-colors"
           />
         </div>
 
@@ -774,10 +806,9 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
         {(canAddFile || canAddLink) && (
           <button
             onClick={() => openAddModal('file')}
-            className="tap py-2.5 px-3 min-[340px]:px-3.5 rounded-2xl text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer border border-white/25 shrink-0 whitespace-nowrap"
+            className="btn-solid tap py-2.5 px-3 min-[340px]:px-3.5 rounded-2xl text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer border border-white/25 shrink-0 whitespace-nowrap"
             style={{
               background: 'linear-gradient(135deg, var(--a), var(--a2))',
-              boxShadow: '0 8px 20px -4px color-mix(in srgb, var(--a) 55%, transparent)',
             }}
           >
             <Plus className="w-3.5 h-3.5" />
@@ -795,7 +826,7 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
           }`}
         >
           <Layers className="w-3.5 h-3.5 shrink-0" />
-          <span>All ({items.length})</span>
+          <span>All ({itemCounts.all})</span>
         </button>
         <button
           onClick={() => setFilter('file')}
@@ -804,7 +835,7 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
           }`}
         >
           <FileText className="w-3.5 h-3.5 shrink-0" />
-          <span>Files ({items.filter((i) => i.type === 'file' && !i.isTextOnly).length})</span>
+          <span>Files ({itemCounts.files})</span>
         </button>
         <button
           onClick={() => setFilter('text')}
@@ -813,7 +844,7 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
           }`}
         >
           <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-          <span>Text ({items.filter((i) => i.isTextOnly).length})</span>
+          <span>Text ({itemCounts.text})</span>
         </button>
         <button
           onClick={() => setFilter('temporary')}
@@ -822,7 +853,7 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
           }`}
         >
           <Clock className="w-3.5 h-3.5 shrink-0" />
-          <span>Temp ({items.filter((i) => i.type === 'file' && i.retentionType === 'temporary').length})</span>
+          <span>Temp ({itemCounts.temporary})</span>
         </button>
         <button
           onClick={() => setFilter('permanent')}
@@ -831,7 +862,7 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
           }`}
         >
           <InfinityIcon className="w-3.5 h-3.5 shrink-0" />
-          <span>Perm ({items.filter((i) => i.type === 'file' && i.retentionType !== 'temporary').length})</span>
+          <span>Perm ({itemCounts.permanent})</span>
         </button>
         <button
           onClick={() => setFilter('link')}
@@ -840,18 +871,18 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
           }`}
         >
           <Link2 className="w-3.5 h-3.5 shrink-0" />
-          <span>Links ({items.filter((i) => i.type === 'link').length})</span>
+          <span>Links ({itemCounts.links})</span>
         </button>
       </div>
 
       {/* Items List (Accordion Collapsed by Default: Type Icon + Name Only) */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 md:gap-3.5 items-start">
-        {filteredItems.length === 0 ? (
+        {visibleItems.length === 0 ? (
           <div className="col-span-full glass-panel rounded-2xl p-8 text-center border border-zinc-800 text-zinc-400 text-xs">
             No matching items found.
           </div>
         ) : (
-          filteredItems.map((item) => {
+          visibleItems.map((item) => {
             const primaryTrigger = item.triggers?.[0] || `#${item.rawKeyword}`;
             const cleanBot = (botUsername || 'AKATSUKISHBOT').replace(/^@/, '');
             const payload = item.id.startsWith('f_') || item.id.startsWith('l_')
@@ -864,7 +895,7 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
             return (
               <div
                 key={item.id}
-                className={`glass-panel rounded-2xl border transition-all shadow-md ${
+                className={`glass-panel rounded-2xl border transition-colors ${
                   isExpanded
                     ? 'p-4 border-zinc-700/80'
                     : 'px-3.5 py-2.5 border-zinc-800/80 hover:border-zinc-700/80'
@@ -917,19 +948,14 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
                     </div>
                   </div>
                   <ChevronDown
-                    className={`w-4 h-4 text-white/50 group-hover:text-white/85 shrink-0 transition-transform duration-300 ${
+                    className={`w-4 h-4 text-white/50 group-hover:text-white/85 shrink-0 transition-transform duration-150 ${
                       isExpanded ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
 
-                {/* Accordion Body: Revealed smoothly only when expanded */}
-                <div
-                  className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${
-                    isExpanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
-                  }`}
-                >
-                  <div className="overflow-hidden">
+                {/* Accordion Body: Lazily mounted only when expanded */}
+                {isExpanded && (
                     <div className="pt-3 space-y-3">
                       {/* Typographic metadata */}
                       <div className="flex items-center gap-1.5 text-xs text-white/65 flex-wrap">
@@ -1136,23 +1162,44 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
                         </button>
                       </div>
                     </div>
-                  </div>
-                </div>
+                )}
               </div>
             );
           })
         )}
       </div>
 
+      {/* Pagination Controls */}
+      {remainingCount > 0 && (
+        <div className="flex items-center justify-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+            className="tap px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-xs font-bold text-[var(--text-primary)] cursor-pointer"
+          >
+            Load More ({Math.min(PAGE_SIZE, remainingCount)} of {remainingCount} left)
+          </button>
+          {remainingCount > PAGE_SIZE && (
+            <button
+              type="button"
+              onClick={() => setVisibleCount(filteredItems.length)}
+              className="tap px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-xs font-semibold text-[var(--text-secondary)] cursor-pointer"
+            >
+              Show All
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Delete Confirmation Modal - Attached to document.body via Portal to prevent any scroll jump */}
       {deleteConfirmId && createPortal(
         <div 
           onClick={() => setDeleteConfirmId(null)}
-          className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-150"
+          className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/75 backdrop-blur-[6px]"
         >
           <div 
             onClick={(e) => e.stopPropagation()}
-            className="glass-panel w-full max-w-sm rounded-[24px] p-5 sm:p-6 animate-in zoom-in-95 duration-150"
+            className="glass-panel w-full max-w-sm rounded-[24px] p-5 sm:p-6"
           >
             <div className="lg-tile w-11 h-11 rounded-2xl bg-rose-500/20 text-rose-300 flex items-center justify-center mb-3">
               <Trash2 className="w-5 h-5" />
@@ -1188,11 +1235,11 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
       {modalMode !== 'none' && createPortal(
         <div 
           onClick={() => setModalMode('none')}
-          className="fixed inset-0 z-[100] flex items-center justify-center p-2.5 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/75 backdrop-blur-md overscroll-contain animate-in fade-in duration-200"
+          className="fixed inset-0 z-[100] flex items-center justify-center p-2.5 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/75 backdrop-blur-[6px] overscroll-contain"
         >
           <div 
             onClick={(e) => e.stopPropagation()}
-            className="glass-panel w-full max-w-md md:max-w-2xl lg:max-w-3xl max-h-[90dvh] h-auto flex flex-col rounded-[24px] overflow-hidden animate-in zoom-in-95 duration-200 my-auto"
+            className="glass-panel w-full max-w-md md:max-w-2xl lg:max-w-3xl max-h-[90dvh] h-auto flex flex-col rounded-[24px] overflow-hidden my-auto"
           >
             {/* Modal Header - Pinned at Top */}
             <div className="shrink-0 p-4 sm:p-5 border-b border-white/10 bg-white/[0.03] flex items-center justify-between gap-2">
