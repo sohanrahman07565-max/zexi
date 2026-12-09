@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { storage, ItemRecord, ItemFileEntry, TriggerType, OpenMode, ScheduledDeletion, ForceSubChannel, StorageManager, storageContext, ClonedBotRecord, SharedStorageService, AdminUser, BotOperationalMode, BotSettings, UserReportRecord, AdminReportMessageRef, TelegramMessageEntityRecord, DEFAULT_MODERATION_DURATIONS, sanitizeModerationDurations, FraudKeywordRule, MessageTemplate } from './storage';
+import { storage, ItemRecord, ItemFileEntry, TriggerType, OpenMode, ScheduledDeletion, ForceSubChannel, StorageManager, storageContext, ClonedBotRecord, SharedStorageService, AdminUser, BotOperationalMode, BotSettings, AIConfig, UserReportRecord, AdminReportMessageRef, TelegramMessageEntityRecord, DEFAULT_MODERATION_DURATIONS, sanitizeModerationDurations, FraudKeywordRule, MessageTemplate } from './storage';
 import { hashPassword, signSessionToken } from './auth';
 import { PostBotEngine } from './postBot';
 import { ImageUrlBotEngine } from './imageUrlBot';
@@ -39,11 +39,19 @@ import {
 import {
   runAIAgentWithFailover,
   AIConversationTurn,
+  AIToolExecutor,
   NORMAL_USER_ADMIN_REFUSAL,
   buildNonAdminRefusalMessage,
   hasFilenameOnlyLinkInstruction,
   formatAIFileDeliveryHtml,
-  isNaturalCloseAISessionIntent
+  isNaturalCloseAISessionIntent,
+  findStrictMatchingItemForAI,
+  checkMediaTypeCompatibility,
+  isConversationalFollowUpWithoutNewItemRequest,
+  promoteAndReorderProviders,
+  sanitizeHallucinatedBotLinks,
+  sanitizeOutboundAIText,
+  normalizeToolAction
 } from './aiAgent';
 import {
   convertAudioBufferWithFfmpeg,
@@ -7151,16 +7159,19 @@ export class TelegramService {
       return;
     }
 
+    // Active per-user /ai Agent session in Groups takes precedence over raw static triggers
+    // so AI instructions, media-type checks, and conversational replies work identically in groups and DMs.
+    const hasVoiceOrAudio = Boolean(message.voice || message.audio);
+    if (((text && !text.startsWith('/')) || hasVoiceOrAudio) && fromId) {
+      const activeGroupAi = await this.getActiveAISessionIfValid(message.chat.id, fromId);
+      if (activeGroupAi) {
+        await this.handleActiveAISessionMessage(message, fromId, message.chat.id, text, true, activeGroupAi);
+        return;
+      }
+    }
+
     // EXACT TRIGGER MATCHING: Look up item where triggers includes exact text
     if (!matchedItem) {
-      const hasVoiceOrAudio = Boolean(message.voice || message.audio);
-      if (((text && !text.startsWith('/')) || hasVoiceOrAudio) && fromId) {
-        const activeGroupAi = await this.getActiveAISessionIfValid(message.chat.id, fromId);
-        if (activeGroupAi) {
-          await this.handleActiveAISessionMessage(message, fromId, message.chat.id, text, true, activeGroupAi);
-          return;
-        }
-      }
       // RULE: If not configured, DO NOTHING! Bot remains completely silent!
       return;
     }
@@ -7567,6 +7578,68 @@ export class TelegramService {
     session.timeoutHandle = handle;
   }
 
+  private static async resolveEffectiveAIConfig(): Promise<{
+    aiConfig: AIConfig;
+    providerOwnerStorage: SharedStorageService;
+    inheritedProviders: boolean;
+  }> {
+    const currentStorage = storageContext.getStore() || StorageManager.getMainStorage();
+    const mainStorage = StorageManager.getMainStorage();
+    const currentSettings = await currentStorage.getSettings();
+    const localAI: Partial<AIConfig> = currentSettings?.aiConfig || {};
+
+    const defaultCfg: AIConfig = {
+      enabled: localAI.enabled !== false,
+      idleTimeoutMinutes: Math.max(1, Math.min(120, Math.round(Number(localAI.idleTimeoutMinutes) || 3))),
+      memoryRetentionDays: Math.max(1, Math.min(3650, Math.round(Number(localAI.memoryRetentionDays) || 7))),
+      systemPrompt: String(localAI.systemPrompt || ''),
+      instructions: Array.isArray(localAI.instructions) ? localAI.instructions : [],
+      providers: Array.isArray(localAI.providers) ? localAI.providers : [],
+      ...(localAI.sttEndpoint ? { sttEndpoint: localAI.sttEndpoint } : {}),
+      ...(localAI.sttApiKey ? { sttApiKey: localAI.sttApiKey } : {}),
+      ...(localAI.sttModel ? { sttModel: localAI.sttModel } : {})
+    };
+
+    if (currentStorage === mainStorage) {
+      return {
+        aiConfig: defaultCfg,
+        providerOwnerStorage: mainStorage,
+        inheritedProviders: false
+      };
+    }
+
+    const mainSettings = await mainStorage.getSettings().catch(() => ({} as any));
+    const mainAI: Partial<AIConfig> = mainSettings?.aiConfig || {};
+    const localReadyProviders = (defaultCfg.providers || []).filter(
+      (p) => p && p.enabled !== false && p.confirmed === true && Boolean(p.apiKey?.trim())
+    );
+    const mainProviders = Array.isArray(mainAI.providers) ? mainAI.providers : [];
+    const shouldInheritProviders = localReadyProviders.length === 0 && mainProviders.length > 0;
+    const localInstructions = Array.isArray(defaultCfg.instructions) ? defaultCfg.instructions : [];
+    const mainInstructions = Array.isArray(mainAI.instructions) ? mainAI.instructions : [];
+    const hasLocalPromptOrRules = Boolean(defaultCfg.systemPrompt.trim()) || localInstructions.length > 0;
+
+    return {
+      aiConfig: {
+        enabled: currentSettings?.aiConfig?.enabled === false ? false : (mainAI.enabled !== false),
+        idleTimeoutMinutes: currentSettings?.aiConfig?.idleTimeoutMinutes
+          ? defaultCfg.idleTimeoutMinutes
+          : Math.max(1, Math.min(120, Math.round(Number(mainAI.idleTimeoutMinutes) || 3))),
+        memoryRetentionDays: currentSettings?.aiConfig?.memoryRetentionDays
+          ? defaultCfg.memoryRetentionDays
+          : Math.max(1, Math.min(3650, Math.round(Number(mainAI.memoryRetentionDays) || 7))),
+        systemPrompt: hasLocalPromptOrRules ? defaultCfg.systemPrompt : String(mainAI.systemPrompt || ''),
+        instructions: hasLocalPromptOrRules ? localInstructions : mainInstructions,
+        providers: shouldInheritProviders ? mainProviders : defaultCfg.providers,
+        sttEndpoint: defaultCfg.sttEndpoint || mainAI.sttEndpoint,
+        sttApiKey: defaultCfg.sttApiKey || mainAI.sttApiKey,
+        sttModel: defaultCfg.sttModel || mainAI.sttModel
+      },
+      providerOwnerStorage: shouldInheritProviders ? mainStorage : currentStorage,
+      inheritedProviders: shouldInheritProviders
+    };
+  }
+
   public static async getActiveAISessionIfValid(
     chatId: string | number,
     fromId: string,
@@ -7576,8 +7649,8 @@ export class TelegramService {
     const session = activeAISessions.get(key);
     if (!session) return null;
 
-    const settings = await storage.getSettings();
-    const idleMins = Math.max(1, Math.min(120, Math.round(Number(settings.aiConfig?.idleTimeoutMinutes) || 3)));
+    const { aiConfig } = await this.resolveEffectiveAIConfig();
+    const idleMins = Math.max(1, Math.min(120, Math.round(Number(aiConfig.idleTimeoutMinutes) || 3)));
     const timeoutMs = idleMins * 60_000;
     if (nowMs - session.lastActivityAt >= timeoutMs) {
       this.clearAISession(chatId, fromId);
@@ -7593,13 +7666,7 @@ export class TelegramService {
   ): Promise<void> {
     const fromId = String(message.from?.id || '').trim();
     const chatId = message.chat.id;
-    const settings = await storage.getSettings();
-    const aiConfig = settings.aiConfig || {
-      enabled: true,
-      idleTimeoutMinutes: 3,
-      systemPrompt: '',
-      providers: []
-    };
+    const { aiConfig } = await this.resolveEffectiveAIConfig();
 
     if (aiConfig.enabled === false) {
       await this.callTelegramApi('sendMessage', {
@@ -7705,56 +7772,10 @@ export class TelegramService {
   private static findMatchingItemForAI(
     allItems: ItemRecord[],
     itemId?: string,
-    query?: string
+    query?: string,
+    userText?: string
   ): ItemRecord | undefined {
-    const active = allItems.filter((i) => i.status !== 'disabled');
-    if (itemId) {
-      const byId = active.find((i) => i.id === itemId);
-      if (byId) return byId;
-    }
-
-    const q = String(query || '').trim().toLowerCase();
-    if (!q) return undefined;
-
-    const exact = active.find(
-      (i) =>
-        i.name.toLowerCase() === q ||
-        (i.fileName && i.fileName.toLowerCase() === q) ||
-        i.triggers.some((t) => t.toLowerCase() === q)
-    );
-    if (exact) return exact;
-
-    const substring = active.find(
-      (i) =>
-        i.name.toLowerCase().includes(q) ||
-        (i.fileName && i.fileName.toLowerCase().includes(q)) ||
-        i.triggers.some((t) => t.toLowerCase().includes(q))
-    );
-    if (substring) return substring;
-
-    const stopWords = new Set(['the', 'for', 'and', 'get', 'send', 'give', 'file', 'link', 'please', 'bot']);
-    const tokens = q
-      .split(/[\s._\-/]+/)
-      .map((t) => t.trim())
-      .filter((t) => t.length >= 2 && !stopWords.has(t));
-
-    if (tokens.length === 0) return undefined;
-
-    let bestItem: ItemRecord | undefined;
-    let bestScore = 0;
-    for (const item of active) {
-      const haystack = `${item.name} ${item.fileName || ''} ${item.triggers.join(' ')}`.toLowerCase();
-      let score = 0;
-      for (const tok of tokens) {
-        if (haystack.includes(tok)) score++;
-      }
-      if (score > bestScore) {
-        bestScore = score;
-        bestItem = item;
-      }
-    }
-
-    return bestScore > 0 ? bestItem : undefined;
+    return findStrictMatchingItemForAI(allItems, { itemId, query, userText });
   }
 
   private static async downloadTelegramVoiceOrAudio(
@@ -7824,12 +7845,7 @@ export class TelegramService {
     session: AIAgentSession
   ): Promise<void> {
     const settings = await storage.getSettings();
-    const aiConfig = settings.aiConfig || {
-      enabled: true,
-      idleTimeoutMinutes: 3,
-      systemPrompt: '',
-      providers: []
-    };
+    const { aiConfig, providerOwnerStorage } = await this.resolveEffectiveAIConfig();
     if (aiConfig.enabled === false) {
       this.clearAISession(chatId, fromId);
       return;
@@ -7936,7 +7952,566 @@ export class TelegramService {
       };
 
       let effectiveUserText = String(userText || '').trim();
+      const rawReplySnippet = String(
+        message?.reply_to_message?.text || message?.reply_to_message?.caption || ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 220);
+
+      const handleProviderStatusUpdate = async (
+        providerId: string,
+        status: { ok: boolean; error?: string }
+      ): Promise<void> => {
+        try {
+          const ownerSettings = await providerOwnerStorage.getSettings().catch(() => null);
+          const ownerAI: AIConfig = ownerSettings?.aiConfig || aiConfig;
+          const promoted = promoteAndReorderProviders(ownerAI.providers || [], providerId, status);
+          aiConfig.providers = promoted.providers;
+          if (!promoted.changed) return;
+          await providerOwnerStorage.updateSettings({
+            aiConfig: {
+              ...ownerAI,
+              providers: promoted.providers
+            }
+          });
+        } catch {}
+      };
+
       let result: Awaited<ReturnType<typeof runAIAgentWithFailover>> | null = null;
+
+      const executeAITool: AIToolExecutor = async (rawToolName, rawArgs = {}) => {
+        await setAIPhase('working');
+        const action = normalizeToolAction(rawToolName, rawArgs);
+        const currentItems = await storage.getItems().catch(() => allItems);
+        const queryText = effectiveUserText;
+
+        if (action.type === 'deliver_item') {
+          if (isConversationalFollowUpWithoutNewItemRequest(queryText, currentItems)) {
+            return {
+              ok: false,
+              data: {
+                skipped: true,
+                reason: 'Conversational follow-up or link-click instruction referencing an earlier message; do not re-send file.'
+              },
+              actionEffect: { type: 'none' },
+              stopAfterTool: false
+            };
+          }
+
+          const matched = this.findMatchingItemForAI(currentItems, action.itemId, action.query, queryText);
+          if (!matched) {
+            storage.addAIMemoryEntry({
+              category: 'file_activity',
+              action: 'ai_file_not_found',
+              summary: `${session.name} [${fromId}] requested unavailable file "${action.query || queryText.slice(0, 80)}" via AI`,
+              actorId: fromId,
+              actorName: session.name,
+              actorUsername: session.username,
+              chatId: String(chatId)
+            }).catch(() => {});
+            return {
+              ok: false,
+              data: {
+                found: false,
+                query: action.query || '',
+                message: 'No matching active file or link is stored in DATA_DIR.'
+              },
+              actionEffect: { type: 'none' },
+              naturalSummary: 'Sorry, the requested file is not currently available in the bot.',
+              stopAfterTool: false
+            };
+          }
+
+          const mediaCheck = checkMediaTypeCompatibility(matched, action.query, queryText);
+          if (!mediaCheck.compatible) {
+            return {
+              ok: false,
+              data: {
+                found: false,
+                mediaMismatch: true,
+                requestedMediaType: mediaCheck.requestedMedia,
+                alternativeItemName: matched.name,
+                alternativeFileName: mediaCheck.itemMedia.fileName || matched.name,
+                alternativeMediaKind: mediaCheck.itemMedia.mediaKind,
+                message: `No ${mediaCheck.requestedMedia} is available for "${matched.name}". Only a ${mediaCheck.itemMedia.mediaKind} file (${mediaCheck.itemMedia.fileName || matched.name}) is stored in DATA_DIR.`
+              },
+              actionEffect: { type: 'none' },
+              naturalSummary: `No ${mediaCheck.requestedMedia} is stored for ${matched.name} right now; only ${mediaCheck.itemMedia.fileName || matched.name} is available.`,
+              stopAfterTool: false
+            };
+          }
+
+          if (mediaCheck.requestedMedia === 'video' && matched.hasSetupVideo && String(matched.setupVideoUrl || '').trim()) {
+            return {
+              ok: true,
+              data: {
+                found: true,
+                itemId: matched.id,
+                itemName: matched.name,
+                hasSetupVideo: true
+              },
+              actionEffect: { type: 'setup_help', itemId: matched.id, query: matched.name, valueString: 'item_setup' },
+              naturalSummary: matched.name,
+              stopAfterTool: true
+            };
+          }
+
+          if (matched.maintenance) {
+            return {
+              ok: false,
+              data: {
+                found: true,
+                deliverable: false,
+                maintenance: true,
+                itemId: matched.id,
+                itemName: matched.name
+              },
+              actionEffect: { type: 'deliver_item', itemId: matched.id, query: matched.name },
+              naturalSummary: `${matched.name} is currently under maintenance.`,
+              stopAfterTool: true
+            };
+          }
+          return {
+            ok: true,
+            data: {
+              found: true,
+              deliverable: true,
+              itemId: matched.id,
+              itemName: matched.name,
+              mediaKind: mediaCheck.itemMedia.mediaKind,
+              type: matched.isTextOnly ? 'text' : matched.type
+            },
+            actionEffect: { type: 'deliver_item', itemId: matched.id, query: action.query || matched.name },
+            naturalSummary: matched.name,
+            stopAfterTool: true
+          };
+        }
+
+        if (action.type === 'list_items') {
+          const q = String(action.query || '').trim().toLowerCase();
+          const activeList = currentItems
+            .filter((i) => i.status !== 'disabled')
+            .filter((i) => !q || i.name.toLowerCase().includes(q) || i.triggers.some((t) => t.toLowerCase().includes(q)));
+          return {
+            ok: true,
+            data: {
+              total: activeList.length,
+              items: activeList.slice(0, 20).map((i) => ({
+                id: i.id,
+                name: i.name,
+                type: i.isTextOnly ? 'text' : i.type,
+                triggers: i.triggers.slice(0, 3)
+              }))
+            },
+            actionEffect: { type: 'none' },
+            naturalSummary:
+              activeList.length > 0
+                ? `Available items: ${activeList.slice(0, 12).map((i) => i.name).join(', ')}.`
+                : 'No stored files or links are currently available.'
+          };
+        }
+
+        if (action.type === 'setup_help') {
+          const verifiedAdmin = await this.isAuthorizedAdmin(fromId, message.from?.username);
+          const isBotSetupMode = action.valueString === 'bot_setup' || (!action.itemId && !action.query);
+          if (!isBotSetupMode) {
+            const matched = this.findMatchingItemForAI(currentItems, action.itemId, action.query, queryText);
+            if (!matched) {
+              return {
+                ok: false,
+                data: { found: false, query: action.query || '', message: 'Item not found in DATA_DIR.' },
+                actionEffect: { type: 'none' },
+                naturalSummary: 'Sorry, the requested item for setup was not found.',
+                stopAfterTool: false
+              };
+            }
+            if (matched.maintenance) {
+              return {
+                ok: false,
+                data: { found: true, maintenance: true, itemName: matched.name },
+                actionEffect: { type: 'setup_help', itemId: matched.id, query: matched.name, valueString: 'item_setup' },
+                naturalSummary: `${matched.name} is currently under maintenance.`,
+                stopAfterTool: true
+              };
+            }
+            const hasSetup = Boolean(matched.hasSetupVideo === true && matched.setupVideoUrl && String(matched.setupVideoUrl).trim().length > 0);
+            return {
+              ok: true,
+              data: {
+                found: true,
+                itemId: matched.id,
+                itemName: matched.name,
+                hasSetupVideo: hasSetup
+              },
+              actionEffect: hasSetup
+                ? { type: 'setup_help', itemId: matched.id, query: matched.name, valueString: 'item_setup' }
+                : { type: 'none' },
+              naturalSummary: hasSetup
+                ? matched.name
+                : `${matched.name} does not have a setup video configured yet.`,
+              stopAfterTool: hasSetup
+            };
+          }
+          return {
+            ok: true,
+            data: {
+              mode: 'bot_setup',
+              isAdmin: verifiedAdmin,
+              commands: verifiedAdmin ? ['/add', '/connect', '/setchannel', '/more'] : []
+            },
+            actionEffect: { type: 'setup_help', valueString: 'bot_setup' },
+            naturalSummary: verifiedAdmin
+              ? 'Use /add to add files, /connect or /setchannel to connect channels, and /more to manage AI and bot settings.'
+              : 'Send a file name to retrieve a file or its setup tutorial.',
+            stopAfterTool: false
+          };
+        }
+
+        if (action.type === 'query_memory') {
+          const verifiedAdmin = await this.isAuthorizedAdmin(fromId, message.from?.username);
+          const memRes = await storage.getAIMemoryEntries({
+            category: verifiedAdmin ? (action.memoryCategory || 'all') : 'all',
+            query: action.query,
+            userId: fromId,
+            isAdmin: verifiedAdmin,
+            limit: 12
+          });
+          return {
+            ok: true,
+            data: {
+              totalRetained: memRes.totalRetained,
+              retentionDays: memRes.retentionDays,
+              entries: memRes.entries.map((e) => ({
+                at: e.createdAt,
+                category: e.category,
+                action: e.action,
+                summary: e.summary
+              }))
+            },
+            actionEffect: { type: 'none' },
+            naturalSummary:
+              memRes.entries.length > 0
+                ? memRes.entries.slice(0, 6).map((e) => `${e.createdAt.slice(0, 16).replace('T', ' ')}: ${e.summary}`).join('\n')
+                : `No matching activity found in AI Memory (last ${memRes.retentionDays}d).`
+          };
+        }
+
+        if (action.type === 'close_session') {
+          return {
+            ok: true,
+            data: { closed: true },
+            actionEffect: { type: 'close_session' },
+            naturalSummary: '🤖 AI Agent turned OFF.',
+            stopAfterTool: true
+          };
+        }
+
+        if (action.type.startsWith('admin_')) {
+          const verifiedAdmin = await this.isAuthorizedAdmin(fromId, message.from?.username);
+          if (!verifiedAdmin) {
+            return {
+              ok: false,
+              data: { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) },
+              actionEffect: { type: 'none' },
+              naturalSummary: buildNonAdminRefusalMessage(queryText),
+              stopAfterTool: true
+            };
+          }
+
+          if (action.type === 'admin_start_add') {
+            const adminRec = await storage.getAdmin(fromId).catch(() => undefined);
+            const hasAddPerm = !adminRec || adminRec.role === 'owner' || adminRec.permissions?.files_add !== false;
+            if (!hasAddPerm) {
+              return {
+                ok: false,
+                data: { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) },
+                actionEffect: { type: 'none' },
+                naturalSummary: buildNonAdminRefusalMessage(queryText),
+                stopAfterTool: true
+              };
+            }
+            return {
+              ok: true,
+              data: { uploadCaptureReady: true, mode: action.valueString || 'file' },
+              actionEffect: { type: 'admin_start_add', valueString: action.valueString || 'file' },
+              naturalSummary: 'Please send the file, link, or text here now to save it.',
+              stopAfterTool: true
+            };
+          }
+
+          let summaryText = '';
+          let toolData: Record<string, any> = {};
+
+          if (action.type === 'admin_stats') {
+            const totalUsers = await storage.getTotalUserCount().catch(() => 0);
+            const activeCount = currentItems.filter((i) => i.status !== 'disabled').length;
+            const disabledCount = currentItems.filter((i) => i.status === 'disabled').length;
+            const maintCount = currentItems.filter((i) => i.maintenance).length;
+            toolData = { totalUsers, totalItems: currentItems.length, activeItems: activeCount, disabledItems: disabledCount, maintenanceItems: maintCount };
+            summaryText = `Live Stats — Items: ${activeCount}/${currentItems.length} active, Users: ${totalUsers}.`;
+          } else if (action.type === 'admin_list_files') {
+            const q = String(action.query || '').trim().toLowerCase();
+            const filtered = q
+              ? currentItems.filter(
+                  (i) =>
+                    i.name.toLowerCase().includes(q) ||
+                    (i.fileName && i.fileName.toLowerCase().includes(q)) ||
+                    i.triggers.some((t) => t.toLowerCase().includes(q))
+                )
+              : currentItems;
+            const activeCount = filtered.filter((i) => i.status !== 'disabled').length;
+            toolData = {
+              total: filtered.length,
+              activeCount,
+              files: filtered.slice(0, 25).map((item) => ({
+                id: item.id,
+                name: item.name,
+                status: item.status || 'active',
+                maintenance: Boolean(item.maintenance),
+                triggers: item.triggers.slice(0, 3),
+                retentionType: item.retentionType || 'permanent',
+                retentionDays: item.retentionDays,
+                expiresAt: item.expiresAt
+              }))
+            };
+            summaryText =
+              filtered.length > 0
+                ? `Stored Files (${filtered.length} total, ${activeCount} active): ${filtered.slice(0, 15).map((f) => f.name).join(', ')}`
+                : 'No matching stored files found in DATA_DIR.';
+          } else if (action.type === 'admin_toggle_item' || action.type === 'admin_maintenance_item') {
+            const target = this.findMatchingItemForAI(currentItems, action.itemId, action.query, queryText) ||
+              currentItems.find((i) => action.itemId && i.id === action.itemId);
+            if (!target) {
+              return {
+                ok: false,
+                data: { updated: false, message: 'No matching item found in DATA_DIR.' },
+                actionEffect: { type: 'none' },
+                naturalSummary: 'Could not find a matching stored item to update.'
+              };
+            }
+            if (action.type === 'admin_toggle_item') {
+              const nextStatus = action.enabled === false ? 'disabled' : 'active';
+              await storage.saveItem({ ...target, status: nextStatus });
+              toolData = { updated: true, itemName: target.name, status: nextStatus };
+              summaryText = `${target.name} has been set to ${nextStatus}.`;
+            } else {
+              const nextMaint = Boolean(action.enabled);
+              await storage.saveItem({ ...target, maintenance: nextMaint });
+              toolData = { updated: true, itemName: target.name, maintenance: nextMaint };
+              summaryText = `${target.name} maintenance mode is now ${nextMaint ? 'ON' : 'OFF'}.`;
+            }
+          } else if (action.type === 'admin_set_maintenance_mode') {
+            const nextMode = Boolean(action.enabled);
+            await storage.updateSettings({ maintenanceMode: nextMode });
+            toolData = { maintenanceMode: nextMode };
+            summaryText = `Bot maintenance mode set to ${nextMode ? 'ON' : 'OFF'}.`;
+          } else if (action.type === 'admin_ban_users' || action.type === 'admin_unban_users') {
+            const rawTokens = Array.from(
+              new Set(
+                [
+                  ...(Array.isArray(action.userIds) ? action.userIds : []),
+                  ...(action.targetUserId ? [action.targetUserId] : [])
+                ]
+                  .map((t) => String(t || '').trim())
+                  .filter(Boolean)
+              )
+            );
+            if (rawTokens.length === 0 && message?.reply_to_message?.from?.id) {
+              rawTokens.push(String(message.reply_to_message.from.id));
+            }
+            const isBan = action.type === 'admin_ban_users';
+            const durParsed = isBan && action.duration ? this.parseModerationDuration(action.duration) : null;
+            const untilMs =
+              isBan && durParsed?.valid && !durParsed.isPermanent && durParsed.durationSec >= 30
+                ? Date.now() + durParsed.durationSec * 1000
+                : undefined;
+            const untilSec = untilMs ? Math.floor(untilMs / 1000) : undefined;
+            const succeeded: string[] = [];
+            const skipped: string[] = [];
+
+            for (const token of rawTokens.slice(0, 30)) {
+              const foundUser = await storage.findUserByIdOrUsername(token).catch(() => undefined);
+              const cleanToken = token.replace(/^@+/, '').trim();
+              const uid = foundUser?.id ? String(foundUser.id).trim() : (/^\d+$/.test(cleanToken) ? cleanToken : '');
+              if (!uid || !/^\d+$/.test(uid)) {
+                skipped.push(`${token} (not resolved)`);
+                continue;
+              }
+              const resolvedName = foundUser
+                ? [foundUser.firstName, foundUser.lastName].filter(Boolean).join(' ').trim() || foundUser.username || `User ${uid}`
+                : `User ${uid}`;
+              const resolvedUsername = foundUser?.username ? `@${String(foundUser.username).replace(/^@+/, '')}` : '';
+
+              if (isBan) {
+                if (uid === fromId || (await this.isAuthorizedAdmin(uid, resolvedUsername))) {
+                  skipped.push(`${uid} (admin protected)`);
+                  continue;
+                }
+                if (isGroup) {
+                  await this.callTelegramApi('banChatMember', {
+                    chat_id: chatId,
+                    user_id: Number(uid),
+                    ...(untilSec ? { until_date: untilSec } : {})
+                  }).catch(() => {});
+                  await storage.setGroupMemberBanned(chatId, uid, true, {
+                    untilMs,
+                    reason: action.reason,
+                    name: resolvedName,
+                    username: resolvedUsername
+                  }).catch(() => {});
+                }
+                await storage.setBotUserBanned(uid, true, {
+                  chatId: String(chatId),
+                  reason: action.reason || 'Banned by Admin AI',
+                  name: resolvedName,
+                  username: resolvedUsername
+                }).catch(() => {});
+                succeeded.push(`${resolvedName} (${uid})`);
+              } else {
+                if (isGroup) {
+                  await this.callTelegramApi('unbanChatMember', {
+                    chat_id: chatId,
+                    user_id: Number(uid),
+                    only_if_banned: true
+                  }).catch(() => {});
+                  await storage.setGroupMemberBanned(chatId, uid, false).catch(() => {});
+                }
+                await storage.setBotUserBanned(uid, false).catch(() => {});
+                await storage.resetUserLinkWarning(uid).catch(() => {});
+                await storage.resetUserFraudWarning(uid).catch(() => {});
+                this.unbanUserInConnectedChats(uid).catch(() => {});
+                succeeded.push(`${resolvedName} (${uid})`);
+              }
+            }
+            toolData = {
+              action: isBan ? 'ban' : 'unban',
+              duration: isBan ? (untilMs && durParsed?.displayLabel ? durParsed.displayLabel : 'Permanent') : undefined,
+              succeeded,
+              skipped
+            };
+            summaryText =
+              rawTokens.length === 0
+                ? 'Please specify a target user ID or @username.'
+                : `${isBan ? 'Banned' : 'Unbanned'} ${succeeded.length} user(s)${succeeded.length ? `: ${succeeded.join(', ')}` : ''}${skipped.length ? `. Skipped: ${skipped.join(', ')}` : ''}.`;
+          } else if (action.type === 'admin_ban_info') {
+            const lookupToken =
+              String(action.targetUserId || '').trim() ||
+              (Array.isArray(action.userIds) && action.userIds[0] ? String(action.userIds[0]).trim() : '') ||
+              String(action.query || '').trim() ||
+              (message?.reply_to_message?.from?.id ? String(message.reply_to_message.from.id) : '');
+            if (!lookupToken) {
+              toolData = { found: false, message: 'No target user ID or @username specified.' };
+              summaryText = 'Please provide a user ID or @username to inspect ban details.';
+            } else {
+              const foundUser = await storage.findUserByIdOrUsername(lookupToken).catch(() => undefined);
+              const cleanLookup = lookupToken.replace(/^@+/, '').trim();
+              const uid = foundUser?.id ? String(foundUser.id) : (/^\d+$/.test(cleanLookup) ? cleanLookup : '');
+              const userRecord = foundUser || (uid ? await storage.getUser(uid).catch(() => undefined) : undefined);
+              const groupMod = uid
+                ? (await storage.getGroupMemberModeration(chatId, uid).catch(() => null)) ||
+                  (userRecord?.banChatId
+                    ? await storage.getGroupMemberModeration(userRecord.banChatId, uid).catch(() => null)
+                    : null)
+                : null;
+              const summary = !groupMod && uid ? await storage.getGroupModerationSummary(chatId).catch(() => null) : null;
+              const matchedMod = groupMod || summary?.bannedUsers.find((m) => String(m.userId) === uid);
+
+              const isBannedNow = Boolean(userRecord?.isBanned || matchedMod?.isBanned);
+              const dispName = userRecord
+                ? [userRecord.firstName, userRecord.lastName].filter(Boolean).join(' ').trim() || userRecord.username || uid
+                : (matchedMod?.firstName || lookupToken);
+              const reason = matchedMod?.banReason || userRecord?.banReason || 'No reason recorded';
+              const bannedAtStr = matchedMod?.bannedAt
+                ? new Date(matchedMod.bannedAt).toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
+                : userRecord?.bannedAt
+                ? new Date(userRecord.bannedAt).toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
+                : 'Unknown';
+              const untilStr = matchedMod?.banUntil
+                ? new Date(matchedMod.banUntil).toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
+                : (isBannedNow ? 'Permanent' : 'N/A');
+
+              toolData = { found: true, user: dispName, uid, isBanned: isBannedNow, reason, bannedAt: bannedAtStr, expiresAt: untilStr };
+              summaryText = `${dispName} (${uid || lookupToken}): ${isBannedNow ? `Banned (${untilStr}) — Reason: ${reason}` : 'Not Banned'}.`;
+            }
+          } else if (action.type === 'admin_broadcast') {
+            const rawBroadcastMsg = String(action.message || '').trim();
+            if (!rawBroadcastMsg) {
+              toolData = { sent: 0, error: 'Broadcast text cannot be empty.' };
+              summaryText = 'Broadcast message text cannot be empty.';
+            } else {
+              const targets = Array.isArray(action.userIds) && action.userIds.length > 0
+                ? action.userIds.map((u) => String(u).trim()).filter(Boolean)
+                : undefined;
+              const bRes = await this.dispatchBroadcast({
+                message: this.escapeHtml(rawBroadcastMsg),
+                mediaType: 'text',
+                pinMessage: Boolean(action.pin),
+                targetUserIds: targets
+              });
+              toolData = { total: bRes.total, sent: bRes.sent, failed: bRes.failed };
+              summaryText = `Broadcast completed: ${bRes.sent} sent, ${bRes.failed} failed out of ${bRes.total}.`;
+            }
+          } else if (action.type === 'admin_update_settings') {
+            const key = String(action.settingKey || '').trim();
+            const liveSettings = await storage.getSettings().catch(() => settings);
+            const booleanSettingKeys = new Set([
+              'maintenanceMode',
+              'forceSubEnabled',
+              'autoDeleteDeliveryEnabled',
+              'welcomeMessageEnabled',
+              'linkDeleteEnabled',
+              'antiForwardEnabled',
+              'banEnabled',
+              'muteEnabled',
+              'autoApproveJoinRequests'
+            ]);
+            if (booleanSettingKeys.has(key)) {
+              const currentVal = Boolean((liveSettings as any)[key]);
+              const nextVal = action.enabled !== undefined ? Boolean(action.enabled) : !currentVal;
+              await storage.updateSettings({ [key]: nextVal } as Partial<BotSettings>);
+              if (key === 'forceSubEnabled' || key === 'autoApproveJoinRequests') {
+                this.invalidateForceSubCache();
+              }
+              toolData = { settingKey: key, value: nextVal };
+              summaryText = `Updated ${key} to ${nextVal ? 'ON' : 'OFF'}.`;
+            } else if (key === 'deliveryTimeoutMinutes') {
+              const rawMins = Number(action.valueNumber ?? action.valueString);
+              const mins = Math.max(1, Math.min(1440, Math.round(Number.isFinite(rawMins) ? rawMins : 10)));
+              await storage.updateSettings({ deliveryTimeoutMinutes: mins, autoDeleteDeliveryEnabled: true });
+              toolData = { settingKey: key, value: mins };
+              summaryText = `Updated auto-delete timeout to ${mins} minutes.`;
+            } else {
+              toolData = { error: `Unsupported setting key: ${key}` };
+              summaryText = `Unsupported setting key "${key}".`;
+            }
+          }
+
+          if (action.type !== 'admin_stats' && action.type !== 'admin_list_files' && action.type !== 'admin_ban_info') {
+            storage.addAIMemoryEntry({
+              category: 'admin_action',
+              action: action.type,
+              summary: `Admin ${session.name} [${fromId}] ran "${action.type}" via /ai${action.query ? ` (${action.query})` : ''}${action.settingKey ? ` (${action.settingKey})` : ''}`,
+              actorId: fromId,
+              actorName: session.name,
+              actorUsername: session.username,
+              actorRole: 'admin',
+              chatId: String(chatId),
+              ...(action.itemId ? { itemId: action.itemId } : {}),
+              ...(action.targetUserId ? { targetId: action.targetUserId } : {})
+            }).catch(() => {});
+          }
+
+          return {
+            ok: true,
+            data: toolData,
+            actionEffect: { type: 'none' },
+            naturalSummary: summaryText
+          };
+        }
+
+        return { ok: true, data: {}, actionEffect: { type: 'none' } };
+      };
 
       if (message?.voice || message?.audio) {
         const downloaded = await this.downloadTelegramVoiceOrAudio(message);
@@ -7979,7 +8554,11 @@ export class TelegramService {
           chatType: isGroup ? 'group' : 'private',
           memoryEntries: initialMemoryContext.entries,
           totalRetainedMemory: initialMemoryContext.totalRetained,
-          memoryRetentionDays: initialMemoryContext.retentionDays
+          memoryRetentionDays: initialMemoryContext.retentionDays,
+          deps: {
+            executeTool: executeAITool,
+            onProviderStatus: handleProviderStatusUpdate
+          }
         });
 
         if (nativeResult) {
@@ -8002,6 +8581,10 @@ export class TelegramService {
         return;
       }
 
+      const aiTurnUserMessage = rawReplySnippet
+        ? `[Replying to earlier message: "${rawReplySnippet}"]\n${effectiveUserText}`
+        : effectiveUserText;
+
       const botIdentity = await this.getBotIdentity().catch(() => ({ username: '', title: 'Telegram File Bot' }));
       const activeBotUsername = botIdentity.username;
 
@@ -8018,34 +8601,18 @@ export class TelegramService {
         result = await runAIAgentWithFailover({
           aiConfig,
           user: userProfile,
-          userMessage: effectiveUserText,
+          userMessage: aiTurnUserMessage,
           history: session.history,
           items: allItems,
           deps: {
+            executeTool: executeAITool,
             botUsername: activeBotUsername,
             botTitle: botIdentity.title,
             chatType: isGroup ? 'group' : 'private',
             memoryEntries: memoryContext.entries,
             totalRetainedMemory: memoryContext.totalRetained,
             memoryRetentionDays: memoryContext.retentionDays,
-            onProviderStatus: async (providerId, status) => {
-              const list = aiConfig.providers || [];
-              const target = list.find((p) => p.id === providerId);
-              if (!target) return;
-              const nextErr = status.ok ? undefined : status.error;
-              const shouldPersist = target.lastError !== nextErr || status.ok;
-              if (!shouldPersist) return;
-              const updatedList = list.map((p) =>
-                p.id === providerId
-                  ? {
-                      ...p,
-                      lastError: nextErr,
-                      ...(status.ok ? { lastUsedAt: new Date().toISOString() } : {})
-                    }
-                  : p
-              );
-              await storage.updateSettings({ aiConfig: { ...aiConfig, providers: updatedList } }).catch(() => {});
-            }
+            onProviderStatus: handleProviderStatusUpdate
           }
         });
       }
@@ -8053,16 +8620,26 @@ export class TelegramService {
       session.lastActivityAt = Date.now();
       this.scheduleAISessionIdleTimeout(session, idleMins * 60_000);
 
+      const sanitizedRawReply = sanitizeOutboundAIText(
+        sanitizeHallucinatedBotLinks({
+          text: result.reply,
+          botUsername: activeBotUsername,
+          items: allItems,
+          getItemPayload,
+          aiConfig
+        })
+      );
+
       session.history = [
         ...session.history.slice(-12),
         { role: 'user', text: effectiveUserText },
-        { role: 'assistant', text: result.reply }
+        { role: 'assistant', text: sanitizedRawReply || 'Handled your request.' }
       ];
 
       storage.addAIMemoryEntry({
         category: 'ai_chat',
         action: message?.voice || message?.audio ? 'ai_voice_turn' : 'ai_text_turn',
-        summary: `${session.name}${session.username ? ` (@${session.username})` : ''} [${fromId}] asked AI: "${effectiveUserText.slice(0, 140)}" -> AI replied: "${String(result.reply || '').slice(0, 140)}"`,
+        summary: `${session.name}${session.username ? ` (@${session.username})` : ''} [${fromId}] asked AI: "${effectiveUserText.slice(0, 140)}" -> AI replied: "${String(sanitizedRawReply || result.reply || '').slice(0, 140)}"`,
         actorId: fromId,
         actorName: session.name,
         actorUsername: session.username,
@@ -8071,25 +8648,38 @@ export class TelegramService {
         details: result.providerUsed ? `Provider: ${result.providerUsed}` : undefined
       }).catch(() => {});
 
-      let replyText = this.escapeHtml(result.reply);
-      let actionExecutedNote = '';
+      const replyText = this.escapeHtml(sanitizedRawReply || 'How can I help you?');
       const action = result.action;
 
       if (action.type === 'close_session' || isNaturalCloseAISessionIntent(effectiveUserText)) {
         await setAIPhase('working');
         this.clearAISession(chatId, fromId);
-        const closeMsg = result.reply?.trim()
-          ? this.escapeHtml(result.reply.trim())
+        const closeMsg = sanitizedRawReply.trim()
+          ? this.escapeHtml(sanitizedRawReply.trim())
           : `🤖 <b>AI Agent turned OFF</b>.\nSend <code>/ai</code> anytime to re-enable.`;
         await deliverFinalReply(closeMsg);
         return;
       }
 
       if (action.type === 'deliver_item') {
+        if (isConversationalFollowUpWithoutNewItemRequest(effectiveUserText, allItems)) {
+          await deliverFinalReply(replyText, { disable_web_page_preview: true });
+          return;
+        }
+
         await setAIPhase('working');
-        const matched = this.findMatchingItemForAI(allItems, action.itemId, action.query);
+        const matched = this.findMatchingItemForAI(allItems, action.itemId, action.query, effectiveUserText);
 
         if (matched) {
+          const mediaCheck = checkMediaTypeCompatibility(matched, action.query, effectiveUserText);
+          if (!mediaCheck.compatible) {
+            const fallbackNoVideoText = sanitizedRawReply.trim()
+              ? replyText
+              : `ℹ️ No ${this.escapeHtml(mediaCheck.requestedMedia || 'video')} is available for <b>${this.escapeHtml(matched.name)}</b>.`;
+            await deliverFinalReply(fallbackNoVideoText, { disable_web_page_preview: true });
+            return;
+          }
+
           if (matched.maintenance) {
             await deliverFinalReply(`⚠️ <b>${this.escapeHtml(matched.name)}</b> is currently under maintenance.`);
             return;
@@ -8105,7 +8695,7 @@ export class TelegramService {
               aiConfig,
               item: matched,
               botFileLink,
-              aiReply: result.reply,
+              aiReply: sanitizedRawReply,
               escapeHtml: (input) => this.escapeHtml(input)
             });
 
@@ -8145,401 +8735,169 @@ export class TelegramService {
           }).catch(() => {});
           return;
         }
-      } else if (action.type === 'query_memory') {
+      } else if (action.type === 'setup_help') {
         await setAIPhase('working');
-      const verifiedAdmin = await this.isAuthorizedAdmin(fromId, message.from?.username);
-      const memRes = await storage.getAIMemoryEntries({
-        category: verifiedAdmin ? (action.memoryCategory || 'all') : 'all',
-        query: action.query,
-        userId: fromId,
-        isAdmin: verifiedAdmin,
-        limit: 10
-      });
-      if (memRes.entries.length > 0) {
-        actionExecutedNote =
-          `\n\n🧠 <b>AI Memory Matches (${memRes.entries.length}/${memRes.totalRetained}, Last ${memRes.retentionDays}d):</b>\n` +
-          memRes.entries
-            .slice(0, 8)
-            .map((e) => `• <code>${this.escapeHtml(e.createdAt.slice(0, 16).replace('T', ' '))}</code> — ${this.escapeHtml(e.summary)}`)
-            .join('\n');
-      }
-    } else if (action.type === 'list_items') {
-      await setAIPhase('working');
-      const activeList = allItems.filter((i) => i.status !== 'disabled').slice(0, 12);
-      if (activeList.length > 0) {
-        actionExecutedNote =
-          `\n\n<b>Available Items:</b>\n` +
-          activeList
-            .map((i) => `• <b>${this.escapeHtml(i.name)}</b> (${i.triggers.slice(0, 2).map((t) => `<code>${this.escapeHtml(t)}</code>`).join(', ')})`)
-            .join('\n');
-      }
-    } else if (action.type.startsWith('admin_')) {
-      await setAIPhase('working');
-      const verifiedAdmin = await this.isAuthorizedAdmin(fromId, message.from?.username);
-      if (!verifiedAdmin) {
-        replyText = this.escapeHtml(buildNonAdminRefusalMessage(effectiveUserText));
-      } else if (action.type === 'admin_start_add') {
-        const adminRec = await storage.getAdmin(fromId).catch(() => undefined);
-        const hasAddPerm = !adminRec || adminRec.role === 'owner' || adminRec.permissions?.files_add !== false;
-        if (!hasAddPerm) {
-          replyText = this.escapeHtml(buildNonAdminRefusalMessage(effectiveUserText));
-        } else {
-          const targetCaptureChatId = isGroup ? fromId : chatId;
-          const reqMode = String(action.valueString || '').trim().toLowerCase();
-          const attachedMedia = !message?.voice ? this.extractMediaFromMessage(message) : null;
-          const urlMatch = effectiveUserText.match(/https?:\/\/[^\s]+/i);
+        const verifiedAdmin = await this.isAuthorizedAdmin(fromId, message.from?.username);
+        const isBotSetupMode = action.valueString === 'bot_setup' || (!action.itemId && !action.query);
 
-          if (replyText) {
-            await deliverFinalReply(
-              isGroup
-                ? `${replyText}\n\n<i>📥 Upload capture started — send the file here or in DM.</i>`
-                : replyText
-            );
-          } else {
-            await cleanupStatusBubble();
+        if (!isBotSetupMode) {
+          const matched = this.findMatchingItemForAI(allItems, action.itemId, action.query, effectiveUserText);
+          if (!matched) {
+            await deliverFinalReply('❌ Sorry, the requested item for setup was not found.');
+            return;
           }
-
-          await withAddSessionLock(fromId, async () => {
-            activeSetChannelSessions.delete(fromId);
-            if (attachedMedia) {
-              const cleanCaption = message?.caption && !/^(?:\/|#)?(?:add)/i.test(message.caption)
-                ? message.caption
-                : undefined;
-              const entry: AddFileEntry = { ...attachedMedia, ...(cleanCaption ? { caption: cleanCaption } : {}) };
-              const sessionData: AddSession = {
-                stage: 'awaiting_file_content',
-                stepHistory: ['awaiting_content'],
-                type: 'file',
-                isTextOnly: false,
-                fileData: entry,
-                filesData: [entry],
-                ...(cleanCaption ? { caption: cleanCaption } : {})
-              };
-              await this.renderAddStage(fromId, targetCaptureChatId, sessionData);
-              return;
-            }
-            if (reqMode === 'link' && urlMatch) {
-              const sessionData: AddSession = {
-                stage: 'awaiting_trigger_type',
-                stepHistory: ['awaiting_link_url'],
-                type: 'link',
-                linkData: { url: urlMatch[0] }
-              };
-              await this.promptTriggerTypeStep(fromId, targetCaptureChatId, sessionData);
-              return;
-            }
-            if (reqMode === 'link') {
-              await this.renderAddStage(fromId, targetCaptureChatId, {
-                stage: 'awaiting_link_url',
-                stepHistory: ['awaiting_content'],
-                type: 'link'
-              });
-              return;
-            }
-            if (reqMode === 'text') {
-              await this.renderAddStage(fromId, targetCaptureChatId, {
-                stage: 'awaiting_text_content',
-                stepHistory: ['awaiting_content'],
-                type: 'file',
-                isTextOnly: true,
-                filesData: []
-              });
-              return;
-            }
-            if (reqMode === 'file' || reqMode === 'any' || !reqMode) {
-              await this.renderAddStage(fromId, targetCaptureChatId, {
-                stage: 'awaiting_file_content',
-                stepHistory: ['awaiting_content'],
-                type: 'file',
-                isTextOnly: false,
-                filesData: []
-              });
-              return;
-            }
-            await this.renderAddStage(fromId, targetCaptureChatId, {
-              stage: 'awaiting_content',
-              stepHistory: [],
-              filesData: []
+          if (matched.maintenance) {
+            await deliverFinalReply(`⚠️ <b>${this.escapeHtml(matched.name)}</b> is currently under maintenance.`);
+            return;
+          }
+          const hasSetup = Boolean(matched.hasSetupVideo === true && matched.setupVideoUrl && String(matched.setupVideoUrl).trim().length > 0);
+          if (!hasSetup) {
+            await deliverFinalReply(`ℹ️ <b>${this.escapeHtml(matched.name)}</b> does not have a setup video configured.`);
+            return;
+          }
+          if (!isGroup) {
+            const msgToEdit = statusMessageId ?? undefined;
+            statusMessageId = null;
+            await this.sendSetupVideoMenu(chatId, matched, msgToEdit);
+            return;
+          }
+          const cleanBot = activeBotUsername.replace(/^@+/, '').trim();
+          const payload = getItemPayload(matched);
+          if (cleanBot) {
+            const botFileLink = `https://t.me/${cleanBot}?start=${payload}`;
+            const setupHtml = formatAIFileDeliveryHtml({
+              aiConfig,
+              item: matched,
+              botFileLink,
+              aiReply: sanitizedRawReply || matched.name,
+              escapeHtml: (input) => this.escapeHtml(input)
             });
-          });
-
-          if (session.history.length > 0) {
-            const lastIdx = session.history.length - 1;
-            if (session.history[lastIdx]?.role === 'assistant') {
-              session.history[lastIdx].text = `${session.history[lastIdx].text} [File upload capture prompt is now active and waiting for file/content.]`;
-            }
+            await deliverFinalReply(setupHtml, { disable_web_page_preview: true });
+            return;
           }
+        }
 
-          storage.addAIMemoryEntry({
-            category: 'admin_action',
-            action: 'admin_start_add',
-            summary: `Admin ${session.name} [${fromId}] started direct file upload via /ai`,
-            actorId: fromId,
-            actorName: session.name,
-            actorUsername: session.username,
-            actorRole: 'admin',
-            chatId: String(chatId)
-          }).catch(() => {});
+        const safeSetupText = sanitizedRawReply.trim()
+          ? this.escapeHtml(sanitizedRawReply.trim())
+          : (verifiedAdmin
+              ? '⚙️ <b>Bot Setup Commands:</b>\n• <code>/add</code> — Add files or links\n• <code>/connect</code> or <code>/setchannel</code> — Connect Force Sub channels\n• <code>/more</code> — Open settings &amp; AI Management'
+              : 'Send a file name to get a file or its setup tutorial.');
+        const adminCommandsHint =
+          verifiedAdmin && !/\/(?:add|connect|more|setchannel)\b/i.test(sanitizedRawReply)
+            ? `\n\n⚙️ <b>Setup Commands:</b> <code>/add</code> · <code>/connect</code> · <code>/setchannel</code> · <code>/more</code>`
+            : '';
+        await deliverFinalReply(`${safeSetupText}${adminCommandsHint}`, { disable_web_page_preview: true });
+        return;
+      } else if (action.type === 'admin_start_add') {
+        await setAIPhase('working');
+        const verifiedAdmin = await this.isAuthorizedAdmin(fromId, message.from?.username);
+        const adminRec = verifiedAdmin ? await storage.getAdmin(fromId).catch(() => undefined) : undefined;
+        const hasAddPerm = verifiedAdmin && (!adminRec || adminRec.role === 'owner' || adminRec.permissions?.files_add !== false);
+        if (!hasAddPerm) {
+          await deliverFinalReply(this.escapeHtml(buildNonAdminRefusalMessage(effectiveUserText)));
           return;
         }
-      } else if (action.type === 'admin_stats') {
-        const totalUsers = await storage.getTotalUserCount().catch(() => 0);
-        const activeItems = allItems.filter((i) => i.status !== 'disabled').length;
-        actionExecutedNote =
-          `\n\n📊 <b>Live Stats:</b> Items: <code>${activeItems}/${allItems.length}</code> · Users: <code>${totalUsers}</code>`;
-      } else if (action.type === 'admin_toggle_item' || action.type === 'admin_maintenance_item') {
-        const q = (action.query || '').toLowerCase();
-        const target =
-          allItems.find((i) => action.itemId && i.id === action.itemId) ||
-          allItems.find((i) => q && (i.name.toLowerCase().includes(q) || i.triggers.some((t) => t.toLowerCase().includes(q))));
-        if (target) {
-          if (action.type === 'admin_toggle_item') {
-            const nextStatus = action.enabled === false ? 'disabled' : 'active';
-            await storage.saveItem({ ...target, status: nextStatus });
-            actionExecutedNote = `\n\n✅ <b>${this.escapeHtml(target.name)}</b> set to <code>${nextStatus}</code>.`;
-          } else {
-            const nextMaint = Boolean(action.enabled);
-            await storage.saveItem({ ...target, maintenance: nextMaint });
-            actionExecutedNote = `\n\n✅ <b>${this.escapeHtml(target.name)}</b> maintenance set to <code>${nextMaint ? 'ON' : 'OFF'}</code>.`;
-          }
-        }
-      } else if (action.type === 'admin_set_maintenance_mode') {
-        const nextMode = Boolean(action.enabled);
-        await storage.updateSettings({ maintenanceMode: nextMode });
-        actionExecutedNote = `\n\n✅ Bot Maintenance Mode set to <code>${nextMode ? 'ON' : 'OFF'}</code>.`;
-      } else if (action.type === 'admin_ban_users' || action.type === 'admin_unban_users') {
-        const rawTokens = Array.from(
-          new Set(
-            [
-              ...(Array.isArray(action.userIds) ? action.userIds : []),
-              ...(action.targetUserId ? [action.targetUserId] : [])
-            ]
-              .map((t) => String(t || '').trim())
-              .filter(Boolean)
-          )
-        );
-        if (rawTokens.length === 0 && message?.reply_to_message?.from?.id) {
-          rawTokens.push(String(message.reply_to_message.from.id));
-        }
 
-        const isBan = action.type === 'admin_ban_users';
-        const durParsed = isBan && action.duration ? this.parseModerationDuration(action.duration) : null;
-        const untilMs =
-          isBan && durParsed?.valid && !durParsed.isPermanent && durParsed.durationSec >= 30
-            ? Date.now() + durParsed.durationSec * 1000
-            : undefined;
-        const untilSec = untilMs ? Math.floor(untilMs / 1000) : undefined;
+        const targetCaptureChatId = isGroup ? fromId : chatId;
+        const reqMode = String(action.valueString || '').trim().toLowerCase();
+        const attachedMedia = !message?.voice ? this.extractMediaFromMessage(message) : null;
+        const urlMatch = effectiveUserText.match(/https?:\/\/[^\s]+/i);
 
-        const succeeded: string[] = [];
-        const skipped: string[] = [];
-
-        for (const token of rawTokens.slice(0, 30)) {
-          const foundUser = await storage.findUserByIdOrUsername(token).catch(() => undefined);
-          const cleanToken = token.replace(/^@+/, '').trim();
-          const uid = foundUser?.id ? String(foundUser.id).trim() : (/^\d+$/.test(cleanToken) ? cleanToken : '');
-          if (!uid || !/^\d+$/.test(uid)) {
-            skipped.push(`${this.escapeHtml(token)} (not resolved)`);
-            continue;
-          }
-
-          const resolvedName = foundUser
-            ? [foundUser.firstName, foundUser.lastName].filter(Boolean).join(' ').trim() || foundUser.username || `User ${uid}`
-            : `User ${uid}`;
-          const resolvedUsername = foundUser?.username ? `@${String(foundUser.username).replace(/^@+/, '')}` : '';
-
-          if (isBan) {
-            if (uid === fromId || (await this.isAuthorizedAdmin(uid, resolvedUsername))) {
-              skipped.push(`<code>${this.escapeHtml(uid)}</code> (admin protected)`);
-              continue;
-            }
-            if (isGroup) {
-              await this.callTelegramApi('banChatMember', {
-                chat_id: chatId,
-                user_id: Number(uid),
-                ...(untilSec ? { until_date: untilSec } : {})
-              }).catch(() => {});
-              await storage.setGroupMemberBanned(chatId, uid, true, {
-                untilMs,
-                reason: action.reason,
-                name: resolvedName,
-                username: resolvedUsername
-              }).catch(() => {});
-            }
-            await storage.setBotUserBanned(uid, true, {
-              chatId: String(chatId),
-              reason: action.reason || 'Banned by Admin AI',
-              name: resolvedName,
-              username: resolvedUsername
-            }).catch(() => {});
-            succeeded.push(`<b>${this.escapeHtml(resolvedName)}</b> (<code>${this.escapeHtml(uid)}</code>)`);
-          } else {
-            if (isGroup) {
-              await this.callTelegramApi('unbanChatMember', {
-                chat_id: chatId,
-                user_id: Number(uid),
-                only_if_banned: true
-              }).catch(() => {});
-              await storage.setGroupMemberBanned(chatId, uid, false).catch(() => {});
-            }
-            await storage.setBotUserBanned(uid, false).catch(() => {});
-            await storage.resetUserLinkWarning(uid).catch(() => {});
-            await storage.resetUserFraudWarning(uid).catch(() => {});
-            this.unbanUserInConnectedChats(uid).catch(() => {});
-            succeeded.push(`<b>${this.escapeHtml(resolvedName)}</b> (<code>${this.escapeHtml(uid)}</code>)`);
-          }
-        }
-
-        if (rawTokens.length === 0) {
-          actionExecutedNote = `\n\n⚠️ No target user ID or @username was specified.`;
+        if (replyText) {
+          await deliverFinalReply(
+            isGroup
+              ? `${replyText}\n\n<i>📥 Upload capture started — send the file here or in DM.</i>`
+              : replyText
+          );
         } else {
-          const lines: string[] = [];
-          if (succeeded.length > 0) {
-            const label = isBan
-              ? `🚫 <b>Banned (${succeeded.length}):</b>`
-              : `✅ <b>Unbanned (${succeeded.length}):</b>`;
-            const durLabel = isBan ? (untilMs && durParsed?.displayLabel ? ` · Duration: <code>${this.escapeHtml(durParsed.displayLabel)}</code>` : ' · <code>Permanent</code>') : '';
-            lines.push(`${label}${durLabel}\n${succeeded.join(', ')}`);
-          }
-          if (skipped.length > 0) {
-            lines.push(`⚠️ <b>Skipped (${skipped.length}):</b> ${skipped.join(', ')}`);
-          }
-          actionExecutedNote = `\n\n${lines.join('\n')}`;
+          await cleanupStatusBubble();
         }
-      } else if (action.type === 'admin_ban_info') {
-        const lookupToken =
-          String(action.targetUserId || '').trim() ||
-          (Array.isArray(action.userIds) && action.userIds[0] ? String(action.userIds[0]).trim() : '') ||
-          String(action.query || '').trim() ||
-          (message?.reply_to_message?.from?.id ? String(message.reply_to_message.from.id) : '');
 
-        if (!lookupToken) {
-          actionExecutedNote = `\n\n⚠️ Specify a user ID or @username to inspect ban details.`;
-        } else {
-          const foundUser = await storage.findUserByIdOrUsername(lookupToken).catch(() => undefined);
-          const cleanLookup = lookupToken.replace(/^@+/, '').trim();
-          const uid = foundUser?.id ? String(foundUser.id) : (/^\d+$/.test(cleanLookup) ? cleanLookup : '');
-          const userRecord = foundUser || (uid ? await storage.getUser(uid).catch(() => undefined) : undefined);
-          const groupMod = uid
-            ? (await storage.getGroupMemberModeration(chatId, uid).catch(() => null)) ||
-              (userRecord?.banChatId
-                ? await storage.getGroupMemberModeration(userRecord.banChatId, uid).catch(() => null)
-                : null)
-            : null;
-          const summary = !groupMod && uid ? await storage.getGroupModerationSummary(chatId).catch(() => null) : null;
-          const matchedMod = groupMod || summary?.bannedUsers.find((m) => String(m.userId) === uid);
-
-          const isBannedNow = Boolean(userRecord?.isBanned || matchedMod?.isBanned);
-          const dispName = userRecord
-            ? [userRecord.firstName, userRecord.lastName].filter(Boolean).join(' ').trim() || userRecord.username || uid
-            : (matchedMod?.firstName || lookupToken);
-          const reason = matchedMod?.banReason || userRecord?.banReason || 'No reason recorded';
-          const bannedAtStr = matchedMod?.bannedAt
-            ? new Date(matchedMod.bannedAt).toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
-            : userRecord?.bannedAt
-            ? new Date(userRecord.bannedAt).toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
-            : 'Unknown';
-          const untilStr = matchedMod?.banUntil
-            ? new Date(matchedMod.banUntil).toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
-            : (isBannedNow ? 'Permanent' : 'N/A');
-
-          actionExecutedNote =
-            `\n\n🛡️ <b>Ban Inspection</b>\n` +
-            `• User: <b>${this.escapeHtml(dispName)}</b>` +
-            (uid ? ` (<code>${this.escapeHtml(uid)}</code>)` : '') + `\n` +
-            `• Status: ${isBannedNow ? '🚫 <b>Banned</b>' : '✅ <b>Not Banned</b>'}\n` +
-            `• Reason: <i>${this.escapeHtml(reason)}</i>\n` +
-            `• Banned At: <code>${this.escapeHtml(bannedAtStr)}</code>\n` +
-            `• Expires: <code>${this.escapeHtml(untilStr)}</code>`;
-        }
-      } else if (action.type === 'admin_list_files') {
-        const q = String(action.query || '').trim().toLowerCase();
-        const filtered = q
-          ? allItems.filter(
-              (i) =>
-                i.name.toLowerCase().includes(q) ||
-                (i.fileName && i.fileName.toLowerCase().includes(q)) ||
-                i.triggers.some((t) => t.toLowerCase().includes(q))
-            )
-          : allItems;
-        const activeCount = filtered.filter((i) => i.status !== 'disabled').length;
-        const lines = filtered.slice(0, 25).map((item, idx) => {
-          const trig = item.triggers.slice(0, 2).map((t) => `<code>${this.escapeHtml(t)}</code>`).join(', ');
-          const retLabel =
-            item.retentionType === 'temporary' && (item.retentionDays || item.expiresAt)
-              ? `${item.retentionDays ? `${item.retentionDays}d` : 'Temp'}${item.expiresAt ? ` (exp ${new Date(item.expiresAt).toISOString().slice(0, 10)})` : ''}`
-              : 'Permanent';
-          const statusIcon = item.status === 'disabled' ? '🔴' : item.maintenance ? '🛠️' : '🟢';
-          return `${idx + 1}. ${statusIcon} <b>${this.escapeHtml(item.name)}</b> [${this.escapeHtml(retLabel)}]${trig ? ` · ${trig}` : ''}`;
-        });
-        actionExecutedNote =
-          `\n\n📁 <b>Stored Files (${filtered.length} total, ${activeCount} active):</b>\n` +
-          (lines.length > 0 ? lines.join('\n') : '<i>No matching stored files found.</i>') +
-          (filtered.length > 25 ? `\n<i>...and ${filtered.length - 25} more.</i>` : '');
-      } else if (action.type === 'admin_broadcast') {
-        const rawBroadcastMsg = String(action.message || '').trim();
-        if (!rawBroadcastMsg) {
-          actionExecutedNote = `\n\n⚠️ Broadcast text cannot be empty.`;
-        } else {
-          const targets = Array.isArray(action.userIds) && action.userIds.length > 0
-            ? action.userIds.map((u) => String(u).trim()).filter(Boolean)
-            : undefined;
-          const bRes = await this.dispatchBroadcast({
-            message: this.escapeHtml(rawBroadcastMsg),
-            mediaType: 'text',
-            pinMessage: Boolean(action.pin),
-            targetUserIds: targets
+        await withAddSessionLock(fromId, async () => {
+          activeSetChannelSessions.delete(fromId);
+          if (attachedMedia) {
+            const cleanCaption = message?.caption && !/^(?:\/|#)?(?:add)/i.test(message.caption)
+              ? message.caption
+              : undefined;
+            const entry: AddFileEntry = { ...attachedMedia, ...(cleanCaption ? { caption: cleanCaption } : {}) };
+            const sessionData: AddSession = {
+              stage: 'awaiting_file_content',
+              stepHistory: ['awaiting_content'],
+              type: 'file',
+              isTextOnly: false,
+              fileData: entry,
+              filesData: [entry],
+              ...(cleanCaption ? { caption: cleanCaption } : {})
+            };
+            await this.renderAddStage(fromId, targetCaptureChatId, sessionData);
+            return;
+          }
+          if (reqMode === 'link' && urlMatch) {
+            const sessionData: AddSession = {
+              stage: 'awaiting_trigger_type',
+              stepHistory: ['awaiting_link_url'],
+              type: 'link',
+              linkData: { url: urlMatch[0] }
+            };
+            await this.promptTriggerTypeStep(fromId, targetCaptureChatId, sessionData);
+            return;
+          }
+          if (reqMode === 'link') {
+            await this.renderAddStage(fromId, targetCaptureChatId, {
+              stage: 'awaiting_link_url',
+              stepHistory: ['awaiting_content'],
+              type: 'link'
+            });
+            return;
+          }
+          if (reqMode === 'text') {
+            await this.renderAddStage(fromId, targetCaptureChatId, {
+              stage: 'awaiting_text_content',
+              stepHistory: ['awaiting_content'],
+              type: 'file',
+              isTextOnly: true,
+              filesData: []
+            });
+            return;
+          }
+          if (reqMode === 'file' || reqMode === 'any' || !reqMode) {
+            await this.renderAddStage(fromId, targetCaptureChatId, {
+              stage: 'awaiting_file_content',
+              stepHistory: ['awaiting_content'],
+              type: 'file',
+              isTextOnly: false,
+              filesData: []
+            });
+            return;
+          }
+          await this.renderAddStage(fromId, targetCaptureChatId, {
+            stage: 'awaiting_content',
+            stepHistory: [],
+            filesData: []
           });
-          actionExecutedNote =
-            `\n\n📢 <b>Broadcast Completed</b>\n` +
-            `• Total: <code>${bRes.total}</code> · ✅ Successful: <code>${bRes.sent}</code> · ❌ Failed: <code>${bRes.failed}</code>`;
-        }
-      } else if (action.type === 'admin_update_settings') {
-        const key = String(action.settingKey || '').trim();
-        const booleanSettingKeys = new Set([
-          'maintenanceMode',
-          'forceSubEnabled',
-          'autoDeleteDeliveryEnabled',
-          'welcomeMessageEnabled',
-          'linkDeleteEnabled',
-          'antiForwardEnabled',
-          'banEnabled',
-          'muteEnabled',
-          'autoApproveJoinRequests'
-        ]);
-        if (booleanSettingKeys.has(key)) {
-          const currentVal = Boolean((settings as any)[key]);
-          const nextVal = action.enabled !== undefined ? Boolean(action.enabled) : !currentVal;
-          await storage.updateSettings({ [key]: nextVal } as Partial<BotSettings>);
-          if (key === 'forceSubEnabled' || key === 'autoApproveJoinRequests') {
-            this.invalidateForceSubCache();
+        });
+
+        if (session.history.length > 0) {
+          const lastIdx = session.history.length - 1;
+          if (session.history[lastIdx]?.role === 'assistant') {
+            session.history[lastIdx].text = `${session.history[lastIdx].text} [File upload capture prompt is now active and waiting for file/content.]`;
           }
-          actionExecutedNote = `\n\n⚙️ Setting <code>${this.escapeHtml(key)}</code> updated to <code>${nextVal ? 'ON' : 'OFF'}</code>.`;
-        } else if (key === 'deliveryTimeoutMinutes') {
-          const rawMins = Number(action.valueNumber ?? action.valueString);
-          const mins = Math.max(1, Math.min(1440, Math.round(Number.isFinite(rawMins) ? rawMins : 10)));
-          await storage.updateSettings({ deliveryTimeoutMinutes: mins, autoDeleteDeliveryEnabled: true });
-          actionExecutedNote = `\n\n⚙️ <code>deliveryTimeoutMinutes</code> set to <code>${mins}</code> min (Auto-Delete ON).`;
-        } else {
-          actionExecutedNote = `\n\n⚠️ Unsupported or unrecognized setting key.`;
         }
-      }
-      if (verifiedAdmin && action.type !== 'admin_stats' && action.type !== 'admin_list_files' && action.type !== 'admin_ban_info') {
+
         storage.addAIMemoryEntry({
           category: 'admin_action',
-          action: action.type,
-          summary: `Admin ${session.name} [${fromId}] ran "${action.type}" via /ai${action.query ? ` (${action.query})` : ''}${action.settingKey ? ` (${action.settingKey})` : ''}`,
+          action: 'admin_start_add',
+          summary: `Admin ${session.name} [${fromId}] started direct file upload via /ai`,
           actorId: fromId,
           actorName: session.name,
           actorUsername: session.username,
           actorRole: 'admin',
-          chatId: String(chatId),
-          ...(action.itemId ? { itemId: action.itemId } : {}),
-          ...(action.targetUserId ? { targetId: action.targetUserId } : {})
+          chatId: String(chatId)
         }).catch(() => {});
+        return;
       }
-    }
 
-      // If the AI returned a raw t.me file payload link inside plain text when filename-only link instruction is active, strip extra raw URLs cleanly
+      // If filename-only link instruction is active and model emitted a verified raw item link inside plain prose, format cleanly
       const cleanBotForSanitize = activeBotUsername.replace(/^@+/, '').trim();
       if (action.type === 'none' && cleanBotForSanitize && hasFilenameOnlyLinkInstruction(aiConfig)) {
         const escapedBotHandle = cleanBotForSanitize.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -8548,12 +8906,15 @@ export class TelegramService {
         );
         if (rawBotUrlMatch) {
           const linkedItem = allItems.find((i) => getItemPayload(i) === rawBotUrlMatch[1]);
-          if (linkedItem) {
+          const strictlyVerified = linkedItem
+            ? this.findMatchingItemForAI(allItems, linkedItem.id, effectiveUserText, effectiveUserText)
+            : undefined;
+          if (linkedItem && strictlyVerified && strictlyVerified.id === linkedItem.id) {
             const safeLinkReply = formatAIFileDeliveryHtml({
               aiConfig,
               item: linkedItem,
               botFileLink: rawBotUrlMatch[0],
-              aiReply: result.reply,
+              aiReply: sanitizedRawReply,
               escapeHtml: (input) => this.escapeHtml(input)
             });
             await deliverFinalReply(safeLinkReply, { disable_web_page_preview: true });
@@ -8562,7 +8923,7 @@ export class TelegramService {
         }
       }
 
-      await deliverFinalReply(`${replyText}${actionExecutedNote}`, { disable_web_page_preview: true });
+      await deliverFinalReply(replyText, { disable_web_page_preview: true });
     } finally {
       await cleanupStatusBubble();
     }
@@ -8949,6 +9310,9 @@ export class TelegramService {
       }
 
       if (rawPayload) {
+        if (await this.handleSystemStartPayload(chatId, fromId, rawPayload, message, message?.from?.username)) {
+          return;
+        }
         // Bypass duplicate force-sub check for zero-latency instant file/key delivery
         await this.handleDeepLinkDelivery(chatId, rawPayload, {
           skipForceSubCheck: true,
@@ -10436,6 +10800,35 @@ export class TelegramService {
     return true;
   }
 
+  private static async handleSystemStartPayload(
+    chatId: number | string,
+    fromId: string,
+    rawPayload: string,
+    message?: any,
+    username?: string
+  ): Promise<boolean> {
+    const clean = String(rawPayload || '').trim().toLowerCase();
+    if (!clean) return false;
+    if (clean === 'start') {
+      await this.sendStartWelcomeMessage(chatId, fromId, message || { from: { id: fromId, username } });
+      return true;
+    }
+    if (clean === 'admin' || clean === 'more') {
+      const isAdmin = await this.isAuthorizedAdmin(fromId, username || message?.from?.username);
+      if (isAdmin) {
+        if (clean === 'more') {
+          await this.handleMoreCommand(fromId, chatId);
+        } else {
+          await this.sendAdminHelpGuide(chatId, fromId);
+        }
+      } else {
+        await this.sendStartWelcomeMessage(chatId, fromId, message || { from: { id: fromId, username } });
+      }
+      return true;
+    }
+    return false;
+  }
+
   // =========================================================================
   // PRIVATE DELIVERY FLOW (ZERO-LATENCY INSTANT DISPATCH)
   // =========================================================================
@@ -10468,6 +10861,17 @@ export class TelegramService {
     }
 
     const cleanPayload = rawPayload.trim();
+    if (!strChatId.startsWith('-')) {
+      const handledSystem = await this.handleSystemStartPayload(
+        chatId,
+        strChatId,
+        cleanPayload,
+        undefined,
+        options?.username
+      );
+      if (handledSystem) return;
+    }
+
     if (cleanPayload.startsWith('k_')) {
       const poolId = cleanPayload.slice(2).trim();
       await this.handleKeyPoolClaim(chatId, strChatId, options?.username, poolId);
@@ -24215,7 +24619,15 @@ export class TelegramBotManager {
       botToken: cleanToken,
       botUsername: info.username || '',
       rootAdminId: resolvedOwnerTelegramId,
-      botMode: normalizedMode
+      botMode: normalizedMode,
+      aiConfig: {
+        enabled: mainSettings?.aiConfig?.enabled !== false,
+        idleTimeoutMinutes: mainSettings?.aiConfig?.idleTimeoutMinutes || 3,
+        memoryRetentionDays: mainSettings?.aiConfig?.memoryRetentionDays || 7,
+        systemPrompt: '',
+        instructions: [],
+        providers: []
+      }
     });
 
     // 4. Register official Owner strictly inside isolated File Bot storage with full administrative permissions

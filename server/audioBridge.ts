@@ -6,16 +6,18 @@ import { promisify } from 'node:util';
 import { GoogleGenAI } from '@google/genai';
 import { AIConfig, AIMemoryEntry, AIProviderConfig, ItemRecord } from './storage';
 import {
-  AIAgentAction,
   AIAgentTurnResult,
   AIConversationTurn,
+  AIToolExecutor,
   AIUserProfile,
   buildNonAdminRefusalMessage,
   buildSystemInstruction,
+  createDefaultCatalogToolExecutor,
   getActiveConfirmedProviders,
   isExplicitAdminPrivilegeRequest,
   isValidExternalAiBaseUrl,
-  parseAIJsonPayload
+  parseAIJsonPayload,
+  sanitizeOutboundAIText
 } from './aiAgent';
 
 const execFileAsync = promisify(execFile);
@@ -56,6 +58,8 @@ export interface AudioBridgeDeps {
     audio: PreparedAudioPayload;
   }) => Promise<string>;
   callLocalCliTranscribe?: (audio: PreparedAudioPayload) => Promise<string>;
+  executeTool?: AIToolExecutor;
+  onProviderStatus?: (providerId: string, status: { ok: boolean; error?: string }) => Promise<void> | void;
 }
 
 function inferInputExtension(fileName?: string, mimeType?: string): string {
@@ -489,7 +493,8 @@ export async function tryDirectNativeAudioTurn(params: {
     chatType,
     memoryEntries,
     totalRetainedMemory,
-    memoryRetentionDays
+    memoryRetentionDays,
+    mode: 'json'
   });
 
   try {
@@ -512,14 +517,40 @@ export async function tryDirectNativeAudioTurn(params: {
         failoverAttempts: 1
       };
     }
+
+    let finalAction = parsed.action;
+    let finalReply = sanitizeOutboundAIText(parsed.reply);
+    let ranTool = false;
+
+    if (parsed.action.type !== 'none') {
+      const exec = deps?.executeTool || createDefaultCatalogToolExecutor(items, user);
+      const execRes = await exec(parsed.action.type, parsed.action);
+      ranTool = Boolean(deps?.executeTool);
+      if (execRes.actionEffect) {
+        finalAction = execRes.actionEffect;
+      } else if (parsed.action.type === 'deliver_item' && execRes.data?.found === false) {
+        finalAction = { type: 'none' };
+      }
+      if (!finalReply && execRes.naturalSummary) {
+        finalReply = sanitizeOutboundAIText(execRes.naturalSummary);
+      }
+    }
+
+    await deps?.onProviderStatus?.(topProvider.id, { ok: true });
+
     return {
       ok: true,
-      reply: parsed.reply || 'How can I assist you?',
-      action: parsed.action,
+      reply: finalReply || 'How can I assist you?',
+      action: finalAction,
       providerUsed: `${topProvider.name} (native-audio)`,
-      failoverAttempts: 1
+      failoverAttempts: 1,
+      toolExecuted: ranTool
     };
-  } catch {
+  } catch (err: any) {
+    await deps?.onProviderStatus?.(topProvider.id, {
+      ok: false,
+      error: `${topProvider.model || 'native-audio'}: ${err?.message || 'Native audio failed'}`.slice(0, 200)
+    });
     return null;
   }
 }

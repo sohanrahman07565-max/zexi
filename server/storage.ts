@@ -207,8 +207,10 @@ export interface AIProviderConfig {
   enabled: boolean;
   confirmed: boolean;
   priority: number;
+  isOnline?: boolean;
   lastError?: string;
   lastUsedAt?: string;
+  lastSuccessAt?: string;
   updatedAt?: string;
 }
 

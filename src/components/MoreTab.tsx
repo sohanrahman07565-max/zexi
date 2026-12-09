@@ -725,6 +725,16 @@ export const MoreTab: React.FC<MoreTabProps> = ({
     }).catch(() => {});
   }, [subView]);
 
+  useEffect(() => {
+    if (subView !== 'ai_management' || aiSubTab !== 'providers') return;
+    const timer = setInterval(() => {
+      if (!showAIProviderForm && !aiSaving && aiTestingId === null) {
+        loadAIConfig(true);
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [subView, aiSubTab, showAIProviderForm, aiSaving, aiTestingId]);
+
   const AI_MODEL_DEFAULTS: Record<AIProviderType, string> = {
     gemini: 'gemini-4-hydrogen',
     openai: 'gpt-4o-mini',
@@ -765,26 +775,28 @@ export const MoreTab: React.FC<MoreTabProps> = ({
     }
   };
 
-  const loadAIConfig = async () => {
-    setAiConfigLoading(true);
+  const loadAIConfig = async (silent: boolean = false) => {
+    if (!silent) setAiConfigLoading(true);
     try {
       const res = await api.getAIConfig();
       if (res?.config) {
         setAiConfigState(res.config);
-        setAiPromptDraft(res.config.systemPrompt || '');
-        setAiInstructions(Array.isArray(res.config.instructions) ? res.config.instructions : []);
-        setAiIdleMinutesInput(Math.max(1, Math.min(120, Number(res.config.idleTimeoutMinutes) || 3)));
-        setAiMemoryDaysInput(Math.max(1, Math.min(3650, Number(res.config.memoryRetentionDays) || 7)));
-        setAiSttEndpointDraft(res.config.sttEndpoint || '');
-        setAiSttModelDraft(res.config.sttModel || 'whisper-1');
-        setAiSttKeyDraft('');
+        if (!silent) {
+          setAiPromptDraft(res.config.systemPrompt || '');
+          setAiInstructions(Array.isArray(res.config.instructions) ? res.config.instructions : []);
+          setAiIdleMinutesInput(Math.max(1, Math.min(120, Number(res.config.idleTimeoutMinutes) || 3)));
+          setAiMemoryDaysInput(Math.max(1, Math.min(3650, Number(res.config.memoryRetentionDays) || 7)));
+          setAiSttEndpointDraft(res.config.sttEndpoint || '');
+          setAiSttModelDraft(res.config.sttModel || 'whisper-1');
+          setAiSttKeyDraft('');
+        }
       }
     } catch (err: any) {
-      if (subView === 'ai_management') {
+      if (!silent && subView === 'ai_management') {
         toast.error(err?.message || 'Failed to load AI configuration');
       }
     } finally {
-      setAiConfigLoading(false);
+      if (!silent) setAiConfigLoading(false);
     }
   };
 
@@ -986,12 +998,29 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   };
 
   const handleMoveAIProvider = async (index: number, direction: -1 | 1) => {
-    const list = [...(aiConfigState.providers || [])].sort((a, b) => (a.priority || 1) - (b.priority || 1));
+    const isOnline = (p: AIProviderClientConfig) =>
+      Boolean(p.isOnline && p.enabled !== false && p.confirmed && !p.lastError && (p.hasKey || p.apiKeyMasked));
+    const isReady = (p: AIProviderClientConfig) =>
+      Boolean(p.enabled !== false && p.confirmed && (p.hasKey || p.apiKeyMasked));
+    const list = [...(aiConfigState.providers || [])].sort((a, b) => {
+      const aO = isOnline(a);
+      const bO = isOnline(b);
+      if (aO !== bO) return aO ? -1 : 1;
+      const aR = isReady(a);
+      const bR = isReady(b);
+      if (aR !== bR) return aR ? -1 : 1;
+      if (aR && bR && Boolean(a.lastError) !== Boolean(b.lastError)) return a.lastError ? 1 : -1;
+      return (a.priority || 1) - (b.priority || 1);
+    });
     const targetIdx = index + direction;
     if (targetIdx < 0 || targetIdx >= list.length) return;
     const [moved] = list.splice(index, 1);
     list.splice(targetIdx, 0, moved);
-    const reindexed = list.map((p, idx) => ({ ...p, priority: idx + 1 }));
+    const reindexed = list.map((p, idx) => ({
+      ...p,
+      priority: idx + 1,
+      isOnline: idx === 0 && isReady(p) && !p.lastError
+    }));
     await saveAIConfigPayload({ providers: reindexed }, 'Failover order updated');
   };
 
@@ -1004,11 +1033,12 @@ export const MoreTab: React.FC<MoreTabProps> = ({
       const msg = `${res.providerName || 'Provider'}${modelTag} responded: ${res.reply || 'OK'}`;
       toast.success(msg);
       setAiActionFeedback({ type: 'success', text: msg });
-      loadAIConfig();
+      loadAIConfig(true);
     } catch (err: any) {
       const msg = err?.message || 'AI provider test failed';
       toast.error(msg);
       setAiActionFeedback({ type: 'error', text: msg });
+      loadAIConfig(true);
     } finally {
       setAiTestingId(null);
     }
@@ -9343,12 +9373,30 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   // SUB-VIEW: AI MANAGEMENT (All AI Management + AI Instruction / Prompt)
   // -------------------------------------------------------------
   if (subView === 'ai_management') {
-    const sortedProviders = [...(aiConfigState.providers || [])].sort(
-      (a, b) => (a.priority || 1) - (b.priority || 1)
-    );
-    const activeReadyCount = sortedProviders.filter(
-      (p) => p.enabled && p.confirmed && (p.hasKey || p.apiKeyMasked)
-    ).length;
+    const isProviderOnline = (p: AIProviderClientConfig) =>
+      Boolean(p.isOnline && p.enabled !== false && p.confirmed && !p.lastError && (p.hasKey || p.apiKeyMasked));
+    const isProviderReady = (p: AIProviderClientConfig) =>
+      Boolean(p.enabled !== false && p.confirmed && (p.hasKey || p.apiKeyMasked));
+
+    const sortedProviders = [...(aiConfigState.providers || [])].sort((a, b) => {
+      const aOnline = isProviderOnline(a);
+      const bOnline = isProviderOnline(b);
+      if (aOnline !== bOnline) return aOnline ? -1 : 1;
+
+      const aReady = isProviderReady(a);
+      const bReady = isProviderReady(b);
+      if (aReady !== bReady) return aReady ? -1 : 1;
+
+      if (aReady && bReady) {
+        const aErr = Boolean(a.lastError);
+        const bErr = Boolean(b.lastError);
+        if (aErr !== bErr) return aErr ? 1 : -1;
+      }
+
+      return (a.priority || 1) - (b.priority || 1);
+    });
+    const hasExplicitOnline = sortedProviders.some(isProviderOnline);
+    const activeReadyCount = sortedProviders.filter(isProviderReady).length;
 
     return (
       <div className="space-y-4 pb-28 md:pb-8">
@@ -9969,10 +10017,22 @@ export const MoreTab: React.FC<MoreTabProps> = ({
               </div>
             ) : (
               <div className="space-y-2.5">
-                {sortedProviders.map((provider, idx) => (
+                {sortedProviders.map((provider, idx) => {
+                  const online =
+                    isProviderOnline(provider) ||
+                    (!hasExplicitOnline && idx === 0 && isProviderReady(provider) && !provider.lastError);
+                  const hasErr = Boolean(provider.lastError);
+                  const isPaused = provider.enabled === false;
+                  return (
                   <div
                     key={provider.id}
-                    className="glass rounded-2xl p-3.5 border border-white/10 space-y-2.5"
+                    className={`glass rounded-2xl p-3.5 border space-y-2.5 ${
+                      online
+                        ? 'border-emerald-400/40 bg-emerald-500/[0.04]'
+                        : hasErr
+                        ? 'border-rose-500/25'
+                        : 'border-white/10'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-3 flex-wrap">
                       <div className="min-w-0 flex-1 space-y-1">
@@ -9981,6 +10041,25 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                             #{idx + 1}
                           </span>
                           <span className="text-xs font-bold text-white truncate">{provider.name}</span>
+                          {online ? (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px] font-bold flex items-center gap-1.5">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                              <span>Online</span>
+                            </span>
+                          ) : hasErr ? (
+                            <span className="px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 border border-rose-400/30 text-[10px] font-bold flex items-center gap-1">
+                              <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
+                              <span>Offline</span>
+                            </span>
+                          ) : isPaused ? (
+                            <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-400 border border-zinc-700 text-[10px] font-bold">
+                              Paused
+                            </span>
+                          ) : provider.confirmed ? (
+                            <span className="px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-300 border border-sky-400/25 text-[10px] font-bold">
+                              Standby
+                            </span>
+                          ) : null}
                           <span className="px-2 py-0.5 rounded-md bg-violet-500/20 text-violet-200 border border-violet-400/25 text-[10px] font-mono uppercase">
                             {provider.provider}
                           </span>
@@ -10090,7 +10169,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                       </div>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

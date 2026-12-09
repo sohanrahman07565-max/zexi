@@ -23,6 +23,7 @@ import {
   maskSecretKey,
   sanitizeProviderList,
   sanitizeInstructionList,
+  promoteAndReorderProviders,
   callSingleAIProvider,
   getActiveConfirmedProviders,
   getProviderModelChain,
@@ -4381,22 +4382,31 @@ function formatSafeAIConfigResponse(settings: Awaited<ReturnType<typeof storage.
     memoryRetentionDays: Math.max(1, Math.min(3650, Math.round(Number(ai.memoryRetentionDays) || 7))),
     systemPrompt: String(ai.systemPrompt || ''),
     instructions: Array.isArray(ai.instructions) ? ai.instructions : [],
-    providers: (Array.isArray(ai.providers) ? ai.providers : []).map((p) => ({
-      id: p.id,
-      name: p.name,
-      provider: p.provider,
-      model: p.model,
-      fallbackModels: Array.isArray(p.fallbackModels) ? p.fallbackModels : [],
-      apiKeyMasked: maskSecretKey(p.apiKey),
-      hasKey: Boolean(p.apiKey),
-      baseUrl: p.baseUrl || '',
-      enabled: p.enabled !== false,
-      confirmed: Boolean(p.confirmed),
-      priority: p.priority ?? 1,
-      lastError: p.lastError,
-      lastUsedAt: p.lastUsedAt,
-      updatedAt: p.updatedAt
-    })),
+    providers: [...(Array.isArray(ai.providers) ? ai.providers : [])]
+      .sort((a, b) => {
+        const aOnline = Boolean(a.isOnline && a.enabled !== false && a.confirmed && !a.lastError);
+        const bOnline = Boolean(b.isOnline && b.enabled !== false && b.confirmed && !b.lastError);
+        if (aOnline !== bOnline) return aOnline ? -1 : 1;
+        return (a.priority ?? 999) - (b.priority ?? 999);
+      })
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        provider: p.provider,
+        model: p.model,
+        fallbackModels: Array.isArray(p.fallbackModels) ? p.fallbackModels : [],
+        apiKeyMasked: maskSecretKey(p.apiKey),
+        hasKey: Boolean(p.apiKey),
+        baseUrl: p.baseUrl || '',
+        enabled: p.enabled !== false,
+        confirmed: Boolean(p.confirmed),
+        priority: p.priority ?? 1,
+        isOnline: Boolean(p.isOnline && p.enabled !== false && p.confirmed && !p.lastError),
+        lastError: p.lastError,
+        lastUsedAt: p.lastUsedAt,
+        lastSuccessAt: p.lastSuccessAt,
+        updatedAt: p.updatedAt
+      })),
     sttEndpoint: String(ai.sttEndpoint || ''),
     sttApiKeyMasked: maskSecretKey(ai.sttApiKey),
     hasSttKey: Boolean(ai.sttApiKey),
@@ -4573,8 +4583,10 @@ apiRouter.post('/ai-config/test', authenticate, requirePermission('settings_edit
     }
 
     let lastError = 'Connection test failed';
+    let workingProviders = [...(aiConfig.providers || [])];
     for (const candidate of candidates) {
       const models = getProviderModelChain(candidate);
+      let candidateErr = '';
       for (const modelId of models) {
         try {
           const reply = await callSingleAIProvider(
@@ -4584,11 +4596,9 @@ apiRouter.post('/ai-config/test', authenticate, requirePermission('settings_edit
             'Ping',
             { jsonMode: false, timeoutMs: 15000 }
           );
-          const nowIso = new Date().toISOString();
-          const updatedList = (aiConfig.providers || []).map((p) =>
-            p.id === candidate.id ? { ...p, lastError: undefined, lastUsedAt: nowIso } : p
-          );
-          await storage.updateSettings({ aiConfig: { ...aiConfig, providers: updatedList } });
+          const promoted = promoteAndReorderProviders(workingProviders, candidate.id, { ok: true });
+          workingProviders = promoted.providers;
+          await storage.updateSettings({ aiConfig: { ...aiConfig, providers: workingProviders } });
           return res.json({
             success: true,
             providerName: candidate.name,
@@ -4596,11 +4606,20 @@ apiRouter.post('/ai-config/test', authenticate, requirePermission('settings_edit
             reply: reply.slice(0, 160)
           });
         } catch (err: any) {
-          lastError = `${modelId}: ${err?.message || 'Provider error'}`;
+          candidateErr = `${modelId}: ${err?.message || 'Provider error'}`;
+          lastError = candidateErr;
         }
+      }
+      if (candidateErr) {
+        const demoted = promoteAndReorderProviders(workingProviders, candidate.id, {
+          ok: false,
+          error: candidateErr.slice(0, 200)
+        });
+        workingProviders = demoted.providers;
       }
     }
 
+    await storage.updateSettings({ aiConfig: { ...aiConfig, providers: workingProviders } }).catch(() => {});
     return res.status(502).json({ error: lastError });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to test AI provider' });
