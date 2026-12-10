@@ -332,9 +332,6 @@ export const UsersModal: React.FC<UsersModalProps> = ({
                   {onlineCount} Online
                 </span>
               </div>
-              <p className="text-xs text-[var(--text-muted)] mt-0.5 leading-snug">
-                Manage all Telegram users who interacted with or used this bot
-              </p>
             </div>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">

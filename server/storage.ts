@@ -138,10 +138,13 @@ export interface TelegramMessageEntityRecord {
   custom_emoji_id?: string;
 }
 
+export type TemplateCategory = 'Core & Delivery' | 'Utility Commands' | 'Group Moderation' | 'Clone & System';
+
 export interface MessageTemplate {
   key: string;
   name: string;
   description: string;
+  category?: TemplateCategory;
   content: string;
   rawText?: string;
   entities?: TelegramMessageEntityRecord[];
@@ -339,6 +342,7 @@ export interface BotSettings {
   welcomeAutoDeleteSeconds?: number;
   moderationDurations?: ModerationDurationPreset[];
   groupWarningLimit?: number;
+  groupWarningMode?: 'ban' | 'mute' | 'kick';
   chatWhitelistEnabled?: boolean;
   allowedChats?: AllowedChatEntry[];
   guestLikesEnabled?: boolean;
@@ -607,6 +611,7 @@ export interface AppDatabase {
   fraudRules?: FraudKeywordRule[];
   linkWarnings?: Record<string, number>;
   fraudWarnings?: Record<string, number>;
+  manualWarnings?: Record<string, number>;
   detectedChannels?: ForceSubChannel[];
   joinRequests?: Record<string, JoinRequestRecord>;
   postBotPublishedPosts?: Record<string, any>;
@@ -631,6 +636,7 @@ export const DEFAULT_TEMPLATES: Record<string, MessageTemplate> = {
     key: 'START_MESSAGE',
     name: 'Start / Welcome Message',
     description: 'Welcome message sent to users when they send /start to the bot in private chat with optional Photo or Video attachment',
+    category: 'Core & Delivery',
     content: "👋 <b>Welcome, <code>{user_name}</code>!</b>\n\n🆔 <b>User ID:</b> <code>{user_id}</code>\n🤖 <b>Bot:</b> <code>{bot_name}</code>\n\n✨ <i>Send any configured trigger hashtag in your group or here to receive your files privately.</i>",
     variables: ['user_name', 'user_id', 'bot_name'],
     mediaType: 'none',
@@ -638,8 +644,9 @@ export const DEFAULT_TEMPLATES: Record<string, MessageTemplate> = {
   },
   GROUP_WELCOME_MESSAGE: {
     key: 'GROUP_WELCOME_MESSAGE',
-    name: 'Welcome Message',
+    name: 'Group Welcome Message',
     description: 'Automatic welcome message sent in groups when a new member joins (or configured via /setwelcome)',
+    category: 'Core & Delivery',
     content: "👋 <b>Welcome to the group, {first_name}!</b>\n\n👤 <b>Username:</b> {username}\n🆔 <b>User ID:</b> <code>{user_id}</code>",
     variables: ['username', 'first_name', 'first', 'last_name', 'last', 'user_id', 'id'],
     mediaType: 'none',
@@ -647,15 +654,25 @@ export const DEFAULT_TEMPLATES: Record<string, MessageTemplate> = {
   },
   GROUP_INFO_MESSAGE: {
     key: 'GROUP_INFO_MESSAGE',
-    name: 'Group Info',
+    name: 'Group Info (/info)',
     description: 'Group details message sent when /info is used in a group',
+    category: 'Core & Delivery',
     content: "ℹ️ <b>Group Information</b>\n\n🏷️ <b>Group Name:</b> {group_name}\n🆔 <b>Chat ID:</b> <code>{chat_id}</code>\n👥 <b>Members:</b> <code>{member_count}</code>\n\n🛡️ <b>Group Admins ({admin_count}):</b>\n{admins_list}",
     variables: ['chat_id', 'group_name', 'member_count', 'admins_list', 'admin_count']
+  },
+  BOT_INFO_MESSAGE: {
+    key: 'BOT_INFO_MESSAGE',
+    name: 'Bot & Admin Info (/info DM)',
+    description: 'Bot status and admin summary sent when /info is used in private chat',
+    category: 'Core & Delivery',
+    content: "ℹ️ <b>Bot &amp; Admin Information</b>\n\n🤖 <b>Bot:</b> {bot_name} (<code>{bot_username}</code>)\n👤 <b>You:</b> {user} (<code>{user_id}</code>)\n📦 <b>Active Items:</b> <code>{total_items}</code>\n👥 <b>Total Users:</b> <code>{total_users}</code>\n\n🛡️ <b>Bot Admins ({admin_count}):</b>\n{admins_list}",
+    variables: ['bot_name', 'bot_username', 'user', 'user_id', 'admin_count', 'admins_list', 'total_users', 'total_items']
   },
   DELIVERY_STATUS_MESSAGE: {
     key: 'DELIVERY_STATUS_MESSAGE',
     name: 'Delivery Progress Status Message',
     description: 'Temporary status message displayed while delivering a file or link; automatically deleted after delivery completes',
+    category: 'Core & Delivery',
     content: '⏳ <b>Preparing Delivery...</b>\n<i>Fetching your requested file, please wait a moment.</i>',
     variables: ['user_name', 'name', 'type']
   },
@@ -663,6 +680,7 @@ export const DEFAULT_TEMPLATES: Record<string, MessageTemplate> = {
     key: 'FILTERS_MESSAGE',
     name: 'Quick File Keywords (/filters)',
     description: 'Message sent when users or admins send /filters, /filter or #filters to view all one-tap copyable file triggers',
+    category: 'Core & Delivery',
     content: "📁 <b>Quick File Keywords</b>\n<i>Tap any trigger below to copy and send it to receive the file privately:</i>\n\n{keywords}",
     variables: ['keywords', 'bot_name']
   },
@@ -670,6 +688,7 @@ export const DEFAULT_TEMPLATES: Record<string, MessageTemplate> = {
     key: 'GROUP_FILE_REPLY',
     name: 'Group File Reply',
     description: 'Message sent in the group replying to the user requesting a file',
+    category: 'Core & Delivery',
     content: "📦 <b>File Ready for Delivery</b>\n<i>Tap the button below to receive your file in private DM.</i>",
     variables: ['user_name', 'user_id', 'trigger', 'file_name']
   },
@@ -677,6 +696,7 @@ export const DEFAULT_TEMPLATES: Record<string, MessageTemplate> = {
     key: 'GROUP_LINK_REPLY',
     name: 'Group Link Reply',
     description: 'Message sent in the group replying to the user requesting a link',
+    category: 'Core & Delivery',
     content: "🔗 <b>Link Ready for Delivery</b>\n<i>Tap the button below to open your link in private DM.</i>",
     variables: ['user_name', 'user_id', 'trigger', 'title']
   },
@@ -684,6 +704,7 @@ export const DEFAULT_TEMPLATES: Record<string, MessageTemplate> = {
     key: 'GET_FILE_BUTTON',
     name: 'Get File Button Text',
     description: 'Text of the inline deep-link button in the group for files',
+    category: 'Core & Delivery',
     content: 'Get File Privately',
     variables: []
   },
@@ -691,6 +712,7 @@ export const DEFAULT_TEMPLATES: Record<string, MessageTemplate> = {
     key: 'GET_LINK_BUTTON',
     name: 'Get Link Button Text',
     description: 'Text of the inline deep-link button in the group for links',
+    category: 'Core & Delivery',
     content: 'Open Privately',
     variables: []
   },
@@ -698,6 +720,7 @@ export const DEFAULT_TEMPLATES: Record<string, MessageTemplate> = {
     key: 'ADMIN_ADD_PROMPT',
     name: 'Admin Add Prompt',
     description: 'Message displayed when admin types /add in Telegram',
+    category: 'Core & Delivery',
     content: '📥 <b>Add File</b>\n\n<b>Step 1:</b> Please send the file you want to add:\n• Any document (<code>APK</code>, <code>ZIP</code>, <code>PDF</code>, etc.)\n• Photo · Video · Audio\n\n<i>Send <code>/cancel</code> anytime to abort.</i>',
     variables: []
   },
@@ -705,41 +728,167 @@ export const DEFAULT_TEMPLATES: Record<string, MessageTemplate> = {
     key: 'ADMIN_SAVE_SUCCESS',
     name: 'Admin Save Success',
     description: 'Message sent when content is saved successfully',
+    category: 'Core & Delivery',
     content: '✅ <b>Saved Successfully!</b>\n• <b>Trigger:</b> <code>{trigger}</code>',
     variables: ['trigger', 'type', 'name']
-  },
-  PASSWORD_UPDATED: {
-    key: 'PASSWORD_UPDATED',
-    name: 'Password Updated',
-    description: 'Message sent when password has been successfully updated',
-    content: '✅ <b>Password Updated</b>\n<i>Your Admin Panel password has been changed. You can now log in securely.</i>',
-    variables: []
-  },
-  CANCEL_MESSAGE: {
-    key: 'CANCEL_MESSAGE',
-    name: 'Operation Cancelled',
-    description: 'Message sent when current interactive action is cancelled',
-    content: '❌ <b>Operation Cancelled</b>\n<i>Current action has been aborted.</i>',
-    variables: []
   },
   FILE_AUTO_DELETE_NOTICE: {
     key: 'FILE_AUTO_DELETE_NOTICE',
     name: 'File Auto-Delete Notice',
     description: 'Notice message notifying users that delivered file is temporary and will auto-destruct',
+    category: 'Core & Delivery',
     content: '⏳ <b>Auto-Delete Notice</b>\n<i>This file will automatically disappear in <code>{timeout}</code> minutes. Please save or forward it now!</i>',
     variables: ['timeout', 'name']
+  },
+  AI_ACTIVATION_MESSAGE: {
+    key: 'AI_ACTIVATION_MESSAGE',
+    name: 'AI Activation Message (/ai)',
+    description: 'Greeting message sent when a user activates the interactive /ai agent session',
+    category: 'Core & Delivery',
+    content: "🤖 <b>AI Agent Activated</b>\n\nHello <b>{name}</b>! I'm ready to assist you.\n<i>Turns off automatically after {timeout_minutes} minute(s) of inactivity (send <code>/ai off</code> to exit).</i>",
+    variables: ['name', 'first_name', 'username', 'user_id', 'timeout_minutes']
+  },
+  UID_CHECK_RESULT: {
+    key: 'UID_CHECK_RESULT',
+    name: 'UID Checker Result (/u)',
+    description: 'Full Free Fire player profile lookup template used by /u <uid>',
+    category: 'Utility Commands',
+    content: "<b>╭━━━ 🔥 𝐅𝐑𝐄𝐄 𝐅𝐈𝐑𝐄 🔥 ━━━╮</b>\n       💎 𝐏𝐋𝐀𝐘𝐄𝐑 𝐏𝐑𝐎𝐅𝐈𝐋𝐄\n<b>╰━━━━━━━━━━━━━━━━━━╯</b>\n\n<b>▸ 👤 PLAYER IDENTITY</b>\n\n🆔 <b>UID:</b> <code>{uid}</code>\n🏷 <b>Name:</b> {nickname}\n🌍 <b>Region:</b> {region}\n⭐ <b>Level:</b> {level} ({exp} EXP)\n👍 <b>Likes:</b> {likes}\n\n<b>━━━━━━━━━━━━━━━━━━</b>\n<b>▸ 🏆 RANK INFORMATION</b>\n\n🔰 <b>Battle Royale:</b> {br_rank}\n└ 💠 Points: {br_points}\n\n⚔️ <b>Clash Squad:</b> {cs_rank}\n└ 💠 Points: {cs_points}\n\n<b>━━━━━━━━━━━━━━━━━━</b>\n<b>▸ 💎 ACCOUNT INFORMATION</b>\n\n🛡 <b>Honor Score:</b> {honor_score}/100\n💠 <b>Tier:</b> {tier}\n💰 <b>Price:</b> {price}\n📦 <b>Version:</b> {version}\n\n<b>━━━━━━━━━━━━━━━━━━</b>\n<b>▸ 📅 ACCOUNT TIMELINE</b>\n\n📅 <b>Created:</b> {created_at}\n🕒 <b>Last Login:</b> {last_login}\n\n<b>━━━━━━━━━━━━━━━━━━</b>\n<b>▸ 💬 PLAYER BIO</b>\n\n✨ {bio}\n\n<b>╭━━━━━━━━━━━━━━━━━━╮\n   ⚡ 𝐅𝐑𝐄𝐄 𝐅𝐈𝐑𝐄 𝐏𝐑𝐎𝐅𝐈𝐋𝐄\n╰━━━━━━━━━━━━━━━━━━╯</b>\n\n<b>✨ 𝐏𝐨𝐰𝐞𝐫𝐞𝐝 𝐛𝐲 𝐃𝐚𝐫𝐤 𝐓𝐞𝐚𝐦</b> 🖤",
+    variables: ['uid', 'nickname', 'region', 'level', 'exp', 'likes', 'br_rank', 'br_points', 'cs_rank', 'cs_points', 'honor_score', 'tier', 'price', 'version', 'created_at', 'last_login', 'bio', 'user']
+  },
+  UID_CHECK_LOADING: {
+    key: 'UID_CHECK_LOADING',
+    name: 'UID Checker Loading Status (/u)',
+    description: 'Checking / loading progress template shown while fetching /u <uid> profile',
+    category: 'Utility Commands',
+    content: "<b>╭━━━ ⚡ 𝐅𝐄𝐓𝐂𝐇𝐈𝐍𝐆 𝐈𝐍𝐅𝐎 ⚡ ━━━╮</b>\n\n🔄 <b>FETCHING INFORMATION...</b>\n\n<code>{percent}% [{bar}]</code>\n\n{status}\n\n<b>╰━━━━ ⚡ 𝐃𝐀𝐑𝐊 𝐓𝐄𝐀𝐌 ⚡ ━━━━╯</b>",
+    variables: ['uid', 'percent', 'bar', 'status', 'user']
+  },
+  UID_CHECK_ERROR: {
+    key: 'UID_CHECK_ERROR',
+    name: 'UID Checker Error / Not Found (/u)',
+    description: 'Error message shown when /u <uid> is invalid, missing, or player is not found',
+    category: 'Utility Commands',
+    content: "❌ <b>UID Lookup Error</b>\n\n🆔 <b>UID:</b> <code>{uid}</code>\n⚠️ <b>Details:</b> {error}",
+    variables: ['uid', 'error', 'user']
+  },
+  BANINFO_RESULT: {
+    key: 'BANINFO_RESULT',
+    name: 'Ban Info Result (/baninfo)',
+    description: 'Ban status lookup result template used by /baninfo <uid>',
+    category: 'Utility Commands',
+    content: "<b>╭━━━ 🛡️ 𝐁𝐀𝐍 𝐂𝐇𝐄𝐂𝐊 🛡️ ━━━╮</b>\n\n<b>▸ PLAYER INFORMATION</b>\n\n🆔 <b>UID:</b> <code>{uid}</code>\n👤 <b>Username:</b> {nickname}\n🌍 <b>Region:</b> {region}\n⭐ <b>Level:</b> {level}\n👍 <b>Likes:</b> {likes}\n\n<b>━━━━━━━━━━━━━━━━━━</b>\n\n🚨 <b>Ban Status:</b> {status}\n📌 <b>Ban Type:</b> {ban_type}\n⏳ <b>Ban Period:</b> {ban_period}\n📝 <b>Ban Reason:</b> {ban_reason}\n\n<b>╰━━━ ⚡ 𝐃𝐀𝐑𝐊 𝐓𝐄𝐀𝐌 ━━━╯</b>\n<b>✨ Powered by Dark Team</b> 🖤",
+    variables: ['uid', 'nickname', 'region', 'level', 'likes', 'status', 'ban_type', 'ban_period', 'ban_reason', 'user']
+  },
+  BANINFO_LOADING: {
+    key: 'BANINFO_LOADING',
+    name: 'Ban Info Checking Status (/baninfo)',
+    description: 'Loading status message shown while /baninfo <uid> checks account status',
+    category: 'Utility Commands',
+    content: '🔍 <b>Checking Bancheck Information...</b>\n🆔 <b>UID:</b> <code>{uid}</code>',
+    variables: ['uid', 'user']
+  },
+  BANINFO_ERROR: {
+    key: 'BANINFO_ERROR',
+    name: 'Ban Info Error / Invalid UID (/baninfo)',
+    description: 'Error message shown when /baninfo <uid> receives an invalid UID or API failure',
+    category: 'Utility Commands',
+    content: "❌ <b>Bancheck Error</b>\n\n🆔 <b>UID:</b> <code>{uid}</code>\n⚠️ <b>Details:</b> {error}",
+    variables: ['uid', 'error', 'user']
+  },
+  LIKE_SUCCESS: {
+    key: 'LIKE_SUCCESS',
+    name: 'Like Success Result (/like)',
+    description: 'Success result message sent after /like <uid> delivers guest account likes',
+    category: 'Utility Commands',
+    content: "<b>╭━━━ 👍 𝐋𝐈𝐊𝐄 𝐑𝐄𝐒𝐔𝐋𝐓 👍 ━━━╮</b>\n\n<b>▸ PLAYER INFORMATION</b>\n\n🆔 <b>UID:</b> <code>{uid}</code>\n👤 <b>Player Name:</b> {nickname}\n🌍 <b>Region:</b> {region}\n\n<b>━━━━━━━━━━━━━━━━━━</b>\n\n⚡ <b>Given By API:</b> {status}\n👍 <b>Likes Before:</b> <code>{likes_before}</code>\n🔥 <b>Likes Now:</b> <code>{likes_after}</code>\n➕ <b>Likes Added:</b> <code>+{likes_added}</code>\n\n<b>╰━━━━ ⚡ 𝐃𝐀𝐑𝐊 𝐓𝐄𝐀𝐌 ⚡ ━━━━╯</b>\n<b>✨ Powered by Dark Team</b> 🖤",
+    variables: ['uid', 'nickname', 'region', 'likes_before', 'likes_after', 'likes_added', 'status', 'user']
+  },
+  LIKE_ALREADY_LIKED: {
+    key: 'LIKE_ALREADY_LIKED',
+    name: 'Like Already Sent Today (/like)',
+    description: 'Message shown when target UID was already liked today by guest accounts',
+    category: 'Utility Commands',
+    content: "<b>╭━━━ ℹ️ 𝐀𝐋𝐑𝐄𝐀𝐃𝐘 𝐋𝐈𝐊𝐄𝐃 ℹ️ ━━━╮</b>\n\n🆔 <b>UID:</b> <code>{uid}</code>\n👤 <b>Player:</b> {nickname}\n👍 <b>Current Likes:</b> <code>{likes_before}</code>\n\n<i>This UID has already been liked today. Please try again tomorrow.</i>\n\n<b>╰━━━━ ⚡ 𝐃𝐀𝐑𝐊 𝐓𝐄𝐀𝐌 ⚡ ━━━━╯</b>",
+    variables: ['uid', 'nickname', 'region', 'likes_before', 'user']
+  },
+  LIKE_ERROR: {
+    key: 'LIKE_ERROR',
+    name: 'Like Error / Limit Notice (/like)',
+    description: 'Error or limit notice shown when /like <uid> fails or guest likes are unavailable',
+    category: 'Utility Commands',
+    content: "<b>╭━━━ ❌ 𝐋𝐈𝐊𝐄 𝐅𝐀𝐈𝐋𝐄𝐃 ❌ ━━━╮</b>\n\n🆔 <b>UID:</b> <code>{uid}</code>\n⚠️ <b>Details:</b> {error}\n\n<b>╰━━━━ ⚡ 𝐃𝐀𝐑𝐊 𝐓𝐄𝐀𝐌 ⚡ ━━━━╯</b>",
+    variables: ['uid', 'error', 'user']
+  },
+  GROUP_BAN_NOTICE: {
+    key: 'GROUP_BAN_NOTICE',
+    name: 'Group Ban Notice (/ban)',
+    description: 'Notice posted when an administrator bans a member using /ban',
+    category: 'Group Moderation',
+    content: "🚫 <b>User Banned</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n⏱ <b>Duration:</b> <code>{duration}</code>\n📝 <b>Reason:</b> <i>{reason}</i>\n🛡️ <b>Admin:</b> {admin}",
+    variables: ['user', 'user_id', 'duration', 'reason', 'admin']
+  },
+  GROUP_UNBAN_NOTICE: {
+    key: 'GROUP_UNBAN_NOTICE',
+    name: 'Group Unban Notice (/unban)',
+    description: 'Notice posted when an administrator unbans a user using /unban',
+    category: 'Group Moderation',
+    content: "✅ <b>User Unbanned</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n🛡️ <b>Admin:</b> {admin}",
+    variables: ['user', 'user_id', 'admin']
+  },
+  GROUP_MUTE_NOTICE: {
+    key: 'GROUP_MUTE_NOTICE',
+    name: 'Group Mute Notice (/mute)',
+    description: 'Notice posted when an administrator mutes a member using /mute',
+    category: 'Group Moderation',
+    content: "🔇 <b>User Muted</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n⏱ <b>Duration:</b> <code>{duration}</code>\n📝 <b>Reason:</b> <i>{reason}</i>\n🛡️ <b>Admin:</b> {admin}",
+    variables: ['user', 'user_id', 'duration', 'reason', 'admin']
+  },
+  GROUP_UNMUTE_NOTICE: {
+    key: 'GROUP_UNMUTE_NOTICE',
+    name: 'Group Unmute Notice (/unmute)',
+    description: 'Notice posted when an administrator unmutes a member using /unmute',
+    category: 'Group Moderation',
+    content: "🔊 <b>User Unmuted</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n🛡️ <b>Admin:</b> {admin}",
+    variables: ['user', 'user_id', 'admin']
+  },
+  GROUP_WARNING_NOTICE: {
+    key: 'GROUP_WARNING_NOTICE',
+    name: 'Warning Issued Notice (/warning)',
+    description: 'Notice posted when an admin issues a warning via /warning or /warn',
+    category: 'Group Moderation',
+    content: "⚠️ <b>Warning ({count}/{max})</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n📝 <b>Reason:</b> <i>{reason}</i>\n📌 <b>Remaining:</b> <code>{remaining}</code>\n🛡️ <b>Admin:</b> {admin}",
+    variables: ['count', 'max', 'remaining', 'reason', 'user', 'user_id', 'admin']
+  },
+  GROUP_MAX_WARNING_NOTICE: {
+    key: 'GROUP_MAX_WARNING_NOTICE',
+    name: 'Max Warnings Action Notice (/warningmode)',
+    description: 'Notice posted when a user reaches the maximum warning threshold and triggers /warningmode action',
+    category: 'Group Moderation',
+    content: "🚫 <b>Maximum Warnings Reached ({count}/{max})</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n⚡ <b>Action Taken:</b> <code>{action}</code>\n📝 <b>Reason:</b> <i>{reason}</i>\n🛡️ <b>Admin:</b> {admin}",
+    variables: ['count', 'max', 'action', 'reason', 'user', 'user_id', 'admin']
+  },
+  GROUP_WARNING_REMOVED_NOTICE: {
+    key: 'GROUP_WARNING_REMOVED_NOTICE',
+    name: 'Warning Removed Notice (Remove Warning)',
+    description: 'Notice posted when a warning is cleared via Remove Warning button or /removewarning',
+    category: 'Group Moderation',
+    content: "🧹 <b>Warning Removed</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n📊 <b>Warnings:</b> <code>{count}/{max}</code>\n🛡️ <b>Admin:</b> {admin}",
+    variables: ['count', 'max', 'user', 'user_id', 'admin']
   },
   ANTI_LINK_WARNING: {
     key: 'ANTI_LINK_WARNING',
     name: 'Anti-Link Group Warning',
     description: 'Warning message sent when a non-admin user posts an unauthorized link in group chat',
+    category: 'Group Moderation',
     content: '⚠️ <b>First Warning</b>\n<i>Links are not allowed in this group. Sharing another link will result in a ban.</i>',
     variables: ['user_name', 'user_id']
   },
   BAN_NOTICE: {
     key: 'BAN_NOTICE',
-    name: 'User Ban Notice',
-    description: 'Notification sent when a user reaches 3 strikes (link/forward spam or fraud words) and is automatically banned',
+    name: 'Auto-Ban Strike Notice',
+    description: 'Notification sent when a user reaches maximum strikes (link/forward spam) and is automatically banned',
+    category: 'Group Moderation',
     content: '🚫 <b>USER AUTO-BANNED (Strike <code>{strikes}/{strikes}</code>)</b>\n\n👤 <b>User:</b> <code>{name}</code> (@{username} | <b>ID:</b> <code>{user_id}</code>)\n⚠️ <b>Reason:</b> Exceeded maximum <code>{strikes}</code>-strike warnings for unauthorized links / external forward spam.',
     variables: ['name', 'username', 'user_id', 'strikes']
   },
@@ -747,24 +896,79 @@ export const DEFAULT_TEMPLATES: Record<string, MessageTemplate> = {
     key: 'FRAUD_KEYWORD_DEFAULT_REPLY',
     name: 'Restricted Word Auto-Reply / Warning',
     description: 'Auto-reply or warning sent when a user triggers a restricted keyword',
+    category: 'Group Moderation',
     content: '⚠️ <b>Warning <code>{user_name}</code> (<code>{warning_count}/{max_warnings}</code>):</b>\nProhibited content detected (<code>{keyword}</code>). <i>Continuing will result in a restriction from this chat.</i>',
     variables: ['user_name', 'user_id', 'keyword', 'warning_count', 'max_warnings', 'action']
   },
   FORCESUB_PROMPT: {
     key: 'FORCESUB_PROMPT',
-    name: 'Force Sub / Mandatory Join Prompt',
+    name: 'Sub Force / Mandatory Join Prompt',
     description: 'Main text displayed on the verification screen when a user has not joined all mandatory channels/groups',
+    category: 'Group Moderation',
     content: "🔒 <b>Channel Membership Required</b>\n\nTo use <code>{bot_name}</code> and access your requested content, please join our official channel(s) below:\n\n{channel_list}\n\n👇 <i>Tap the channel buttons below to join, then press <b>Verify / Try Again</b>.</i>",
     variables: ['channel_list', 'user_name', 'user_id', 'bot_name']
   },
-  AI_ACTIVATION_MESSAGE: {
-    key: 'AI_ACTIVATION_MESSAGE',
-    name: 'AI Activation Message (/ai)',
-    description: 'Greeting message sent when a user activates the interactive /ai agent session',
-    content: "🤖 <b>AI Agent Activated</b>\n\nHello <b>{name}</b>! I'm ready to assist you.\n<i>Turns off automatically after {timeout_minutes} minute(s) of inactivity (send <code>/ai off</code> to exit).</i>",
-    variables: ['name', 'first_name', 'username', 'user_id', 'timeout_minutes']
+  FORCESUB_PENDING_NOTICE: {
+    key: 'FORCESUB_PENDING_NOTICE',
+    name: 'Sub Force / Pending Approval Notice',
+    description: 'Join-request / pending-approval notice shown to unverified users when Sub Force requires join requests',
+    category: 'Group Moderation',
+    content: "🔒 <b>Join Request Required</b>\n\nPlease send a join request to all required channels and groups below to use <code>{bot_name}</code>:\n\n{channel_list}\n\n👇 <i>Send join request(s) above, then tap <b>Verify / Try Again</b>.</i>",
+    variables: ['channel_list', 'user', 'user_id', 'bot_name']
+  },
+  CLONE_SETUP_MESSAGE: {
+    key: 'CLONE_SETUP_MESSAGE',
+    name: 'Clone Bot Setup Prompt (/clone)',
+    description: 'Setup instructions message shown when an admin begins /clone',
+    category: 'Clone & System',
+    content: "🤖 <b>Clone File Bot — {step}</b>\n\nSend the <b>Bot Token</b> from <code>@BotFather</code>.",
+    variables: ['step', 'bot_name', 'user', 'user_id']
+  },
+  CLONE_SUCCESS_MESSAGE: {
+    key: 'CLONE_SUCCESS_MESSAGE',
+    name: 'Clone Bot Success Message (/clone)',
+    description: 'Confirmation and Admin Panel credentials message sent when a clone bot launches successfully',
+    category: 'Clone & System',
+    content: "✅ <b>File Bot Successfully Cloned</b>\n━━━━━━━━━━━━━━━━━━━━\n• 🤖 <b>Bot Name:</b> <code>{bot_name}</code>\n• 🔗 <b>Bot Username:</b> <code>@{bot_username}</code>\n• ⚙️ <b>Mode:</b> <code>{mode}</code>\n• 👑 <b>Owner:</b> {owner}\n• 📡 <b>Status:</b> <code>Active &amp; Polling</code> 🟢\n\n🔐 <b>Admin Panel Credentials</b>\n• 🌐 <b>Panel URL:</b> <code>{panel_url}</code>\n• 🆔 <b>Login ID:</b> <code>{login_id}</code>\n• 🔑 <b>Password:</b> <code>{password}</code>",
+    variables: ['bot_name', 'bot_username', 'mode', 'owner', 'panel_url', 'login_id', 'password', 'user']
+  },
+  ITEM_NOT_FOUND_MESSAGE: {
+    key: 'ITEM_NOT_FOUND_MESSAGE',
+    name: 'Item Not Found / Expired',
+    description: 'Message shown when a requested file, link, or key link is missing, inactive, or expired',
+    category: 'Clone & System',
+    content: "❌ <b>Item Not Found</b>\n<i>The requested file or link ({title}) is missing, inactive, or expired.</i>",
+    variables: ['payload', 'title', 'user', 'user_id']
+  },
+  PASSWORD_UPDATED: {
+    key: 'PASSWORD_UPDATED',
+    name: 'Password Updated',
+    description: 'Message sent when password has been successfully updated',
+    category: 'Clone & System',
+    content: '✅ <b>Password Updated</b>\n<i>Your Admin Panel password has been changed. You can now log in securely.</i>',
+    variables: []
+  },
+  CANCEL_MESSAGE: {
+    key: 'CANCEL_MESSAGE',
+    name: 'Operation Cancelled',
+    description: 'Message sent when current interactive action is cancelled',
+    category: 'Clone & System',
+    content: '❌ <b>Operation Cancelled</b>\n<i>Current action has been aborted.</i>',
+    variables: []
   }
 };
+
+function cloneDefaultTemplates(): Record<string, MessageTemplate> {
+  const copy: Record<string, MessageTemplate> = {};
+  for (const [k, def] of Object.entries(DEFAULT_TEMPLATES)) {
+    copy[k] = {
+      ...def,
+      variables: Array.isArray(def.variables) ? [...def.variables] : [],
+      ...(Array.isArray(def.buttons) ? { buttons: def.buttons.map((b) => ({ ...b })) } : {})
+    };
+  }
+  return copy;
+}
 
 export const DEFAULT_PERMISSIONS: AdminPermissions = {
   files_view: true,
@@ -868,6 +1072,7 @@ export const DEFAULT_SETTINGS: BotSettings = {
   welcomeAutoDeleteSeconds: 60,
   moderationDurations: DEFAULT_MODERATION_DURATIONS.map((d) => ({ ...d })),
   groupWarningLimit: 3,
+  groupWarningMode: 'ban',
   requiredChannels: [],
   chatWhitelistEnabled: false,
   allowedChats: [],
@@ -957,7 +1162,7 @@ export class SharedStorageService {
   constructor(public readonly botId: string = 'main') {
     this.db = {
       items: [],
-      templates: { ...DEFAULT_TEMPLATES },
+      templates: cloneDefaultTemplates(),
       inlineButtons: cloneDefaultInlineButtons(),
       admins: [],
       sessions: [],
@@ -972,6 +1177,7 @@ export class SharedStorageService {
       fraudRules: [],
       linkWarnings: {},
       fraudWarnings: {},
+      manualWarnings: {},
       detectedChannels: [],
       joinRequests: {},
       postBotPublishedPosts: {},
@@ -1388,21 +1594,24 @@ export class SharedStorageService {
     const rawLoadedClonedBots = Array.isArray(loadedData.clonedBots) ? loadedData.clonedBots : existingClonedBots;
     const loadedClonedBots = rawLoadedClonedBots.filter(b => b && b.id && !SharedStorageService.isClonedBotDeleted(b.id));
 
-    const cleanedLoadedTemplates = { ...(loadedData.templates || {}) };
-    delete cleanedLoadedTemplates.WEB_CODE_MESSAGE;
-    if (cleanedLoadedTemplates.GROUP_WELCOME_MESSAGE) {
-      cleanedLoadedTemplates.GROUP_WELCOME_MESSAGE = {
-        ...DEFAULT_TEMPLATES.GROUP_WELCOME_MESSAGE,
-        ...cleanedLoadedTemplates.GROUP_WELCOME_MESSAGE,
-        variables: DEFAULT_TEMPLATES.GROUP_WELCOME_MESSAGE.variables
-      };
-    }
-    if (cleanedLoadedTemplates.AI_ACTIVATION_MESSAGE) {
-      cleanedLoadedTemplates.AI_ACTIVATION_MESSAGE = {
-        ...DEFAULT_TEMPLATES.AI_ACTIVATION_MESSAGE,
-        ...cleanedLoadedTemplates.AI_ACTIVATION_MESSAGE,
-        variables: DEFAULT_TEMPLATES.AI_ACTIVATION_MESSAGE.variables
-      };
+    const cleanedLoadedTemplates: Record<string, MessageTemplate> = {};
+    for (const [k, rawTpl] of Object.entries(loadedData.templates || {})) {
+      if (k === 'WEB_CODE_MESSAGE' || !rawTpl || typeof rawTpl !== 'object') continue;
+      const def = DEFAULT_TEMPLATES[k];
+      if (def) {
+        cleanedLoadedTemplates[k] = {
+          ...def,
+          ...rawTpl,
+          key: k,
+          name: def.name,
+          description: def.description,
+          category: def.category,
+          variables: def.variables,
+          content: typeof rawTpl.content === 'string' && rawTpl.content.length > 0 ? rawTpl.content : def.content
+        };
+      } else {
+        cleanedLoadedTemplates[k] = rawTpl as MessageTemplate;
+      }
     }
 
     const mergedInlineButtons: Record<string, InlineButtonConfig> = cloneDefaultInlineButtons();
@@ -1431,9 +1640,17 @@ export class SharedStorageService {
       }
     }
 
+    const normalizedTemplates: Record<string, MessageTemplate> = {};
+    for (const [k, def] of Object.entries(DEFAULT_TEMPLATES)) {
+      normalizedTemplates[k] = cleanedLoadedTemplates[k] ? cleanedLoadedTemplates[k] : { ...def };
+    }
+    for (const [k, tpl] of Object.entries(cleanedLoadedTemplates)) {
+      if (!normalizedTemplates[k]) normalizedTemplates[k] = tpl;
+    }
+
     this.db = {
       items: Array.isArray(loadedData.items) ? loadedData.items : [],
-      templates: { ...DEFAULT_TEMPLATES, ...cleanedLoadedTemplates },
+      templates: normalizedTemplates,
       inlineButtons: mergedInlineButtons,
       admins: Array.isArray(loadedData.admins) ? loadedData.admins : [],
       sessions: Array.from(mergedSessionsMap.values()),
@@ -1448,6 +1665,7 @@ export class SharedStorageService {
       fraudRules: Array.isArray(loadedData.fraudRules) ? loadedData.fraudRules : [],
       linkWarnings: loadedData.linkWarnings || {},
       fraudWarnings: loadedData.fraudWarnings || {},
+      manualWarnings: loadedData.manualWarnings || {},
       detectedChannels: Array.isArray(loadedData.detectedChannels) ? loadedData.detectedChannels : [],
       joinRequests: (() => {
         const merged = { ...(loadedData.joinRequests || {}), ...(this.db.joinRequests || {}) };
@@ -1518,6 +1736,7 @@ export class SharedStorageService {
           ? sanitizeModerationDurations(loadedData.settings.moderationDurations)
           : DEFAULT_MODERATION_DURATIONS.map((d) => ({ ...d })),
         groupWarningLimit: Math.max(1, Math.min(100, Math.round(Number(loadedData.settings?.groupWarningLimit) || 3))),
+        groupWarningMode: loadedData.settings?.groupWarningMode === 'mute' ? 'mute' : (loadedData.settings?.groupWarningMode === 'kick' ? 'kick' : 'ban'),
         requiredChannels: Array.isArray(loadedData.settings?.requiredChannels) ? loadedData.settings.requiredChannels : [],
         chatWhitelistEnabled: loadedData.settings?.chatWhitelistEnabled ?? false,
         allowedChats: Array.isArray(loadedData.settings?.allowedChats) ? loadedData.settings.allowedChats : [],
@@ -2189,12 +2408,45 @@ export class SharedStorageService {
   // --- Templates ---
   public async getTemplates(): Promise<Record<string, MessageTemplate>> {
     await this.loadLatest(false);
-    return { ...DEFAULT_TEMPLATES, ...(this.db.templates || {}) };
+    const merged: Record<string, MessageTemplate> = {};
+    for (const [k, def] of Object.entries(DEFAULT_TEMPLATES)) {
+      const saved = this.db.templates?.[k];
+      merged[k] = saved
+        ? {
+            ...def,
+            ...saved,
+            key: k,
+            name: def.name,
+            description: def.description,
+            category: def.category,
+            variables: def.variables
+          }
+        : { ...def };
+    }
+    for (const [k, saved] of Object.entries(this.db.templates || {})) {
+      if (!merged[k] && k !== 'WEB_CODE_MESSAGE') {
+        merged[k] = saved;
+      }
+    }
+    return merged;
   }
 
   public async getTemplate(key: string): Promise<MessageTemplate> {
     await this.loadLatest(false);
-    return this.db.templates[key] || DEFAULT_TEMPLATES[key] || {
+    const def = DEFAULT_TEMPLATES[key];
+    const saved = this.db.templates?.[key];
+    if (saved && def) {
+      return {
+        ...def,
+        ...saved,
+        key,
+        name: def.name,
+        description: def.description,
+        category: def.category,
+        variables: def.variables
+      };
+    }
+    return saved || (def ? { ...def } : null) || {
       key,
       name: key,
       description: '',
@@ -2218,9 +2470,13 @@ export class SharedStorageService {
     const prevContent = this.db.templates[key]?.content;
     const contentChanged = prevContent !== content;
     if (this.db.templates[key]) {
-      this.db.templates[key].content = content;
+      this.db.templates[key] = { ...this.db.templates[key], content };
     } else if (DEFAULT_TEMPLATES[key]) {
-      this.db.templates[key] = { ...DEFAULT_TEMPLATES[key], content };
+      this.db.templates[key] = {
+        ...DEFAULT_TEMPLATES[key],
+        variables: Array.isArray(DEFAULT_TEMPLATES[key].variables) ? [...DEFAULT_TEMPLATES[key].variables] : [],
+        content
+      };
     } else {
       this.db.templates[key] = {
         key,
@@ -2269,9 +2525,77 @@ export class SharedStorageService {
     return await this.persist();
   }
 
+  public async resetTemplate(key: string): Promise<MessageTemplate | null> {
+    await this.loadLatest(true);
+    const def = DEFAULT_TEMPLATES[key];
+    if (!def) {
+      return null;
+    }
+    this.db.templates[key] = { ...def };
+    if (key === 'GET_FILE_BUTTON' || key === 'GET_LINK_BUTTON') {
+      if (!this.db.inlineButtons) this.db.inlineButtons = cloneDefaultInlineButtons();
+      const targetBtnKey = key === 'GET_FILE_BUTTON' ? 'group_get_file' : 'group_get_link';
+      const defaultBtn = DEFAULT_INLINE_BUTTONS[targetBtnKey];
+      if (defaultBtn) {
+        this.db.inlineButtons[targetBtnKey] = {
+          ...defaultBtn,
+          updatedAt: new Date().toISOString()
+        };
+      }
+    }
+    await this.persist();
+    return { ...this.db.templates[key] };
+  }
+
+  public async syncTemplatesToClonedBots(templateKey?: string): Promise<number> {
+    if (this.botId !== 'main') return 0;
+    const clonedBots = await this.getClonedBots().catch(() => []);
+    if (!clonedBots || clonedBots.length === 0) return 0;
+
+    const sourceTemplates = await this.getTemplates();
+    let syncedCount = 0;
+
+    for (const bot of clonedBots) {
+      if (!bot || !bot.id || SharedStorageService.isClonedBotDeleted(bot.id)) continue;
+      try {
+        const cloneStorage = StorageManager.getStorage(bot.id);
+        await cloneStorage.loadLatest(true);
+        if (templateKey) {
+          const src = sourceTemplates[templateKey];
+          if (src) {
+            await cloneStorage.updateTemplate(templateKey, src.content, {
+              mediaType: src.mediaType,
+              mediaUrl: src.mediaUrl,
+              buttons: src.buttons,
+              rawText: src.rawText,
+              entities: src.entities
+            });
+          }
+        } else {
+          for (const [k, src] of Object.entries(sourceTemplates)) {
+            if (!src) continue;
+            await cloneStorage.updateTemplate(k, src.content, {
+              mediaType: src.mediaType,
+              mediaUrl: src.mediaUrl,
+              buttons: src.buttons,
+              rawText: src.rawText,
+              entities: src.entities
+            });
+          }
+        }
+        await cloneStorage.persist(true);
+        syncedCount++;
+      } catch (err) {
+        console.warn(`[Storage] Failed syncing templates to cloned bot ${bot.id}:`, err);
+      }
+    }
+
+    return syncedCount;
+  }
+
   public async resetTemplates(): Promise<boolean> {
     await this.loadLatest(true);
-    this.db.templates = { ...DEFAULT_TEMPLATES };
+    this.db.templates = cloneDefaultTemplates();
     return await this.persist();
   }
 
@@ -3149,6 +3473,9 @@ export class SharedStorageService {
     if (this.db.settings.groupWarningLimit === undefined || !Number.isFinite(Number(this.db.settings.groupWarningLimit))) {
       this.db.settings.groupWarningLimit = 3;
     }
+    if (this.db.settings.groupWarningMode !== 'ban' && this.db.settings.groupWarningMode !== 'mute' && this.db.settings.groupWarningMode !== 'kick') {
+      this.db.settings.groupWarningMode = 'ban';
+    }
     if (!Array.isArray(this.db.settings.requiredChannels)) {
       this.db.settings.requiredChannels = [];
     }
@@ -3173,6 +3500,8 @@ export class SharedStorageService {
       settings.botMode !== undefined
         ? normalizeMode(settings.botMode)
         : normalizeMode(this.db.settings.botMode);
+    const normalizeWarnMode = (wm: any): 'ban' | 'mute' | 'kick' =>
+      wm === 'mute' ? 'mute' : (wm === 'kick' ? 'kick' : 'ban');
     this.db.settings = { 
       ...this.db.settings, 
       ...settings,
@@ -3197,6 +3526,9 @@ export class SharedStorageService {
       groupWarningLimit: settings.groupWarningLimit !== undefined
         ? Math.max(1, Math.min(100, Math.round(Number(settings.groupWarningLimit) || 3)))
         : Math.max(1, Math.min(100, Math.round(Number(this.db.settings.groupWarningLimit) || 3))),
+      groupWarningMode: settings.groupWarningMode !== undefined
+        ? normalizeWarnMode(settings.groupWarningMode)
+        : normalizeWarnMode(this.db.settings.groupWarningMode),
       customEmojiMap: settings.customEmojiMap !== undefined
         ? (settings.customEmojiMap && typeof settings.customEmojiMap === 'object' ? { ...settings.customEmojiMap } : {})
         : (this.db.settings.customEmojiMap || {}),
@@ -4543,6 +4875,59 @@ export class SharedStorageService {
         for (const k of Object.keys(this.db.fraudWarnings)) {
           if (k.includes(target)) {
             delete this.db.fraudWarnings[k];
+          }
+        }
+      }
+      await this.persist();
+    }
+  }
+
+  // --- Manual Group Warnings (/warning, /warningmode, Remove Warning) ---
+  public async getUserManualWarnings(chatOrUserId: string | number, maybeUserId?: string | number): Promise<number> {
+    await this.loadLatest(false);
+    const key = maybeUserId !== undefined ? `${chatOrUserId}_${maybeUserId}` : String(chatOrUserId);
+    return this.db.manualWarnings?.[key] || 0;
+  }
+
+  public async incrementUserManualWarning(chatOrUserId: string | number, maybeUserId?: string | number): Promise<number> {
+    await this.loadLatest(true);
+    if (!this.db.manualWarnings) {
+      this.db.manualWarnings = {};
+    }
+    const key = maybeUserId !== undefined ? `${chatOrUserId}_${maybeUserId}` : String(chatOrUserId);
+    const nextVal = (this.db.manualWarnings[key] || 0) + 1;
+    this.db.manualWarnings[key] = nextVal;
+    await this.persist();
+    return nextVal;
+  }
+
+  public async decrementUserManualWarning(chatOrUserId: string | number, maybeUserId?: string | number): Promise<number> {
+    await this.loadLatest(true);
+    if (!this.db.manualWarnings) {
+      this.db.manualWarnings = {};
+    }
+    const key = maybeUserId !== undefined ? `${chatOrUserId}_${maybeUserId}` : String(chatOrUserId);
+    const prevVal = this.db.manualWarnings[key] || 0;
+    const nextVal = Math.max(0, prevVal - 1);
+    if (nextVal === 0) {
+      delete this.db.manualWarnings[key];
+    } else {
+      this.db.manualWarnings[key] = nextVal;
+    }
+    await this.persist();
+    return nextVal;
+  }
+
+  public async resetUserManualWarning(chatOrUserId: string | number, maybeUserId?: string | number): Promise<void> {
+    await this.loadLatest(true);
+    if (this.db.manualWarnings) {
+      if (maybeUserId !== undefined) {
+        delete this.db.manualWarnings[`${chatOrUserId}_${maybeUserId}`];
+      } else {
+        const target = String(chatOrUserId);
+        for (const k of Object.keys(this.db.manualWarnings)) {
+          if (k === target || k.endsWith(`_${target}`)) {
+            delete this.db.manualWarnings[k];
           }
         }
       }

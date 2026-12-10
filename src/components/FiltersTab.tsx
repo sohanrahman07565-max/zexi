@@ -4,10 +4,11 @@ import { ItemRecord, TriggerType, AdminUser, DesignConfig, api } from '../lib/ap
 import { toast } from '../lib/toast';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { 
-  Filter, Plus, Search, Edit2, Trash2, Copy, Check, 
+  Filter, Search, Edit2, Trash2, Copy, Check, 
   FileText, Link2, Hash, Slash, Terminal,
   X, Eye, EyeOff, AlertTriangle, CheckCircle2, ChevronDown, MessageSquare
 } from 'lucide-react';
+import { AddIcon } from './AddIcon';
 
 interface FiltersTabProps {
   items: ItemRecord[];
@@ -313,7 +314,7 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
               <h2 className="text-base font-extrabold text-white tracking-tight">
                 Filter Keywords &amp; Commands
               </h2>
-              <p className="text-[11px] text-white/60">
+              <p className="hidden text-[11px] text-white/60">
                 Manage group triggers and public <code className="lg-kw">/filters</code> list
               </p>
             </div>
@@ -333,14 +334,16 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
 
           {canEdit && (
             <button
+              type="button"
+              aria-label="Add Filter"
+              title="Add Filter"
               onClick={openAddModal}
-              className="btn-solid tap py-2 px-3.5 rounded-xl text-white font-bold text-xs flex items-center gap-1.5 border border-white/25 cursor-pointer whitespace-nowrap shrink-0"
+              className="btn-solid tap w-10 h-10 rounded-2xl text-white flex items-center justify-center border border-white/25 cursor-pointer shrink-0"
               style={{
                 background: 'linear-gradient(135deg, var(--a), var(--a2))',
               }}
             >
-              <Plus className="w-4 h-4 stroke-[2.5]" />
-              <span>Add Filter</span>
+              <AddIcon className="w-5 h-5" />
             </button>
           )}
         </div>
@@ -398,7 +401,7 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
             </div>
             <div>
               <p className="text-sm font-semibold text-white">No Filters Found</p>
-              <p className="text-xs text-zinc-400 mt-1">
+              <p className="hidden text-xs text-zinc-400 mt-1">
                 {items.length === 0
                   ? 'No filters created yet. Tap "Add Filter" above to get started.'
                   : 'No filters match your current search or tab.'}
@@ -409,7 +412,7 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
                 onClick={openAddModal}
                 className="py-2 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-lg active:scale-95 transition-all"
               >
-                <Plus className="w-4 h-4" />
+                <AddIcon />
                 <span>Add First Filter</span>
               </button>
             )}
@@ -679,7 +682,7 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
             <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
               <div className="flex items-center gap-2 min-w-0">
                 <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
-                  <Plus className="w-4 h-4 stroke-[2.5]" />
+                  <AddIcon />
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold text-white truncate">Add New Filter</h3>

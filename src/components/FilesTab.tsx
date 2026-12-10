@@ -1,15 +1,16 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { ItemRecord, ItemFileEntry, TriggerType, OpenMode, AdminUser, DesignConfig, api } from '../lib/api';
 import { toast } from '../lib/toast';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { 
-  FileText, Link2, Plus, Search, Edit2, Trash2, 
+  FileText, Link2, Search, Edit2, Trash2, 
   Sparkles, Check, X, ArrowRight, ArrowLeft, Globe, Smartphone,
   Copy, Share2, Upload, AlertTriangle, Paperclip, Loader2,
   Clock, Calendar, Video, Music, MessageSquare, ChevronDown,
   Layers, Infinity as InfinityIcon, Power, Wrench
 } from 'lucide-react';
+import { AddIcon } from './AddIcon';
 
 interface FilesTabProps {
   items: ItemRecord[];
@@ -55,8 +56,10 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  // Modals state
+  // Modals & Pop-out Add Menu state
   const [modalMode, setModalMode] = useState<'none' | 'add' | 'edit'>('none');
+  const [isAddMenuOpen, setIsAddMenuOpen] = useState(false);
+  const addMenuRef = useRef<HTMLDivElement | null>(null);
   const [selectedItem, setSelectedItem] = useState<ItemRecord | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -204,7 +207,28 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!isAddMenuOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (addMenuRef.current && !addMenuRef.current.contains(e.target as Node)) {
+        setIsAddMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsAddMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isAddMenuOpen]);
+
   const openAddModal = (initialType: 'file' | 'link' | 'text' = 'file') => {
+    setIsAddMenuOpen(false);
     setError(null);
     setSelectedItem(null);
     setItemType(initialType);
@@ -802,18 +826,85 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
           />
         </div>
 
-        {/* Add File / Link Action */}
+        {/* Add File / Link / Text Pop-Out Fan Action */}
         {(canAddFile || canAddLink) && (
-          <button
-            onClick={() => openAddModal('file')}
-            className="btn-solid tap py-2.5 px-3 min-[340px]:px-3.5 rounded-2xl text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer border border-white/25 shrink-0 whitespace-nowrap"
-            style={{
-              background: 'linear-gradient(135deg, var(--a), var(--a2))',
-            }}
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Content</span>
-          </button>
+          <div ref={addMenuRef} className="relative shrink-0 z-40">
+            <button
+              type="button"
+              aria-label="Add Content"
+              title="Add Content"
+              aria-expanded={isAddMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setIsAddMenuOpen((prev) => !prev)}
+              className="btn-solid tap w-10 h-10 rounded-2xl text-white flex items-center justify-center cursor-pointer border border-white/25 shrink-0"
+              style={{
+                background: 'linear-gradient(135deg, var(--a), var(--a2))',
+              }}
+            >
+              <span className={`inline-flex transition-transform duration-150 ${isAddMenuOpen ? 'rotate-45' : ''}`}>
+                <AddIcon className="w-5 h-5" />
+              </span>
+            </button>
+
+            {isAddMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Add content type"
+                className="absolute right-0 top-[calc(100%+10px)] flex items-center gap-2 z-50"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!canAddFile}
+                  onClick={() => openAddModal('file')}
+                  title="Add File"
+                  style={{ animationDelay: '60ms' }}
+                  className={`lg-tin glass-panel tap w-[60px] py-2.5 px-1.5 rounded-2xl flex flex-col items-center justify-center gap-1 shadow-xl ${
+                    canAddFile
+                      ? 'hover:border-sky-400/50 cursor-pointer'
+                      : 'opacity-45 cursor-not-allowed'
+                  }`}
+                >
+                  <FileText className="w-4 h-4 text-sky-400 shrink-0" />
+                  <span className="text-[11px] font-bold text-white leading-none">File</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!canAddLink}
+                  onClick={() => openAddModal('link')}
+                  title="Add Link"
+                  style={{ animationDelay: '30ms' }}
+                  className={`lg-tin glass-panel tap w-[60px] py-2.5 px-1.5 rounded-2xl flex flex-col items-center justify-center gap-1 shadow-xl ${
+                    canAddLink
+                      ? 'hover:border-indigo-400/50 cursor-pointer'
+                      : 'opacity-45 cursor-not-allowed'
+                  }`}
+                >
+                  <Link2 className="w-4 h-4 text-indigo-400 shrink-0" />
+                  <span className="text-[11px] font-bold text-white leading-none">Link</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!canAddFile}
+                  onClick={() => openAddModal('text')}
+                  title="Add Text"
+                  style={{ animationDelay: '0ms' }}
+                  className={`lg-tin glass-panel tap w-[60px] py-2.5 px-1.5 rounded-2xl flex flex-col items-center justify-center gap-1 shadow-xl ${
+                    canAddFile
+                      ? 'hover:border-purple-400/50 cursor-pointer'
+                      : 'opacity-45 cursor-not-allowed'
+                  }`}
+                >
+                  <MessageSquare className="w-4 h-4 text-purple-400 shrink-0" />
+                  <span className="text-[11px] font-bold text-white leading-none">Text</span>
+                </button>
+              </div>
+            )}
+          </div>
         )}
       </div>
 
@@ -1232,10 +1323,10 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
       )}
 
       {/* REDESIGNED STREAMLINED ADD / EDIT FORM MODAL */}
-      {modalMode !== 'none' && createPortal(
+      {(modalMode === 'add' || modalMode === 'edit') && createPortal(
         <div 
           onClick={() => setModalMode('none')}
-          className="fixed inset-0 z-[100] flex items-center justify-center p-2.5 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/75 backdrop-blur-[6px] overscroll-contain"
+          className="app-theme-shell fixed inset-0 z-[100] flex items-center justify-center p-2.5 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/75 backdrop-blur-[6px] overscroll-contain"
         >
           <div 
             onClick={(e) => e.stopPropagation()}
@@ -1245,7 +1336,13 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
             <div className="shrink-0 p-4 sm:p-5 border-b border-white/10 bg-white/[0.03] flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="font-bold text-white text-base truncate">
-                  {modalMode === 'edit' ? 'Edit Stored Item' : 'Add New File / Link'}
+                  {modalMode === 'edit'
+                    ? 'Edit Stored Item'
+                    : itemType === 'file'
+                    ? 'Add New File'
+                    : itemType === 'link'
+                    ? 'Add New Link'
+                    : 'Add New Text'}
                 </h3>
                 <div className="flex items-center gap-2 mt-0.5 text-[11px] text-white/55 flex-wrap">
                   <span className="font-mono text-[#34d3ee] font-semibold">ID: {autoGeneratedId}</span>
@@ -1315,61 +1412,9 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
                   </div>
                 )}
 
-                {/* STEP 1: PRIMARY FILE / LINK DETAILS */}
+                {/* STEP 1: PRIMARY FILE / LINK / TEXT DETAILS */}
                 {formStep === 1 && (
                   <div className="space-y-4 animate-in fade-in duration-150">
-                    {/* Type Switcher for Add Mode (File vs Link vs Text) */}
-                    {modalMode === 'add' && (
-                      <div className="grid grid-cols-3 gap-1.5 sm:gap-2 p-1 bg-zinc-900 border border-zinc-800 rounded-xl">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setItemType('file');
-                            setAutoGeneratedId(generateRandomId('file'));
-                          }}
-                          className={`min-w-0 py-2 px-1 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 transition-all cursor-pointer ${
-                            itemType === 'file'
-                              ? 'bg-red-500/20 text-sky-300 border border-red-500/40 shadow-xs'
-                              : 'text-zinc-400 hover:text-white'
-                          }`}
-                        >
-                          <FileText className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">File / Media</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setItemType('link');
-                            setAutoGeneratedId(generateRandomId('link'));
-                          }}
-                          className={`min-w-0 py-2 px-1 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 transition-all cursor-pointer ${
-                            itemType === 'link'
-                              ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 shadow-xs'
-                              : 'text-zinc-400 hover:text-white'
-                          }`}
-                        >
-                          <Link2 className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">Web Link</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setItemType('text');
-                            setAutoGeneratedId(generateRandomId('text'));
-                          }}
-                          className={`min-w-0 py-2 px-1 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 transition-all cursor-pointer ${
-                            itemType === 'text'
-                              ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40 shadow-xs'
-                              : 'text-zinc-400 hover:text-white'
-                          }`}
-                        >
-                          <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">Text Only</span>
-                        </button>
-                      </div>
-                    )}
 
                     {/* 1. Name & 2. Trigger (2-column split on desktop) */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
@@ -1489,7 +1534,7 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
                             {selectedFiles.length > 0 ? `📁 ${selectedFiles.length} File${selectedFiles.length > 1 ? 's' : ''} Attached` : '💬 Auto Text-Only if Empty'}
                           </span>
                         </div>
-                        <p className="text-[10px] text-zinc-400">
+                        <p className="hidden text-[10px] text-zinc-400">
                           Attach one or more files to deliver media, or leave blank to automatically deliver as a text message.
                         </p>
 
@@ -1646,8 +1691,8 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
                       </div>
                     )}
 
-                    {/* Inline Button Text & Auto-generated ID (2-column split on desktop) */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                    {/* Inline Button Text & Hidden Auto-generated ID */}
+                    <div className="grid grid-cols-1 gap-4 items-start">
                       {/* Inline Button Text */}
                       <div>
                         <label className="block text-xs font-semibold text-zinc-300 mb-1">
@@ -1673,10 +1718,10 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
                         })()}
                       </div>
 
-                      {/* Auto-generated File / Link / Text ID */}
-                      <div>
+                      {/* Auto-generated File / Link / Text ID (hidden) */}
+                      <div className="hidden">
                         <div className="flex items-center justify-between mb-1">
-                          <label className="text-xs font-semibold text-zinc-300">
+                          <label className="hidden text-xs font-semibold text-zinc-300">
                             {itemType === 'file' ? 'Auto-generated File ID' : itemType === 'link' ? 'Auto-generated Link ID' : 'Auto-generated Text ID'}
                           </label>
                         </div>
@@ -1685,7 +1730,7 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
                             type="text"
                             readOnly
                             value={autoGeneratedId}
-                            className="w-full bg-zinc-950 border border-zinc-800 rounded-xl py-2 px-3 text-xs text-red-400 font-mono font-semibold focus:outline-none select-all cursor-default"
+                            className="hidden w-full bg-zinc-950 border border-zinc-800 rounded-xl py-2 px-3 text-xs text-red-400 font-mono font-semibold focus:outline-none select-all cursor-default"
                           />
                           <button
                             type="button"
@@ -1695,7 +1740,7 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
                               setTimeout(() => setCopiedTag((p) => (p === autoGeneratedId ? null : p)), 1800);
                             }}
                             title="Copy ID"
-                            className="p-2 rounded-xl bg-zinc-900 border border-zinc-700/80 hover:bg-zinc-800 text-zinc-300 hover:text-white transition-colors cursor-pointer shrink-0"
+                            className="hidden p-2 rounded-xl bg-zinc-900 border border-zinc-700/80 hover:bg-zinc-800 text-zinc-300 hover:text-white transition-colors cursor-pointer shrink-0"
                           >
                             {copiedTag === autoGeneratedId ? (
                               <Check className="w-4 h-4 text-emerald-400" />
@@ -2070,13 +2115,13 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
 
                               <div>
                                 <label className="block text-[11px] font-medium text-zinc-300 mb-1">
-                                  {itemType === 'file' ? 'File Button Text' : 'Link Button Text'}
+                                  {itemType === 'file' ? 'File Button Text' : itemType === 'text' ? 'Message Button Text' : 'Link Button Text'}
                                 </label>
                                 <input
                                   type="text"
                                   value={setupResourceButtonText}
                                   onChange={(e) => setSetupResourceButtonText(e.target.value)}
-                                  placeholder={itemType === 'file' ? '📁 Get File' : '🔗 Open Link'}
+                                  placeholder={itemType === 'file' ? '📁 Get File' : itemType === 'text' ? '💬 View Message' : '🔗 Open Link'}
                                   className="w-full bg-zinc-900 border border-purple-500/40 rounded-xl py-2 px-3 text-xs text-white focus:outline-none focus:border-purple-400 placeholder:text-zinc-600"
                                 />
                               </div>
@@ -2096,7 +2141,7 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
                               <div className="space-y-1.5 pt-1">
                                 {(() => {
                                   const vidPreview = parseButtonPreviewMarkup(setupVideoButtonText, '🎬 Setup Video');
-                                  const resFallback = itemType === 'file' ? '📁 Get File' : '🔗 Open Link';
+                                  const resFallback = itemType === 'file' ? '📁 Get File' : itemType === 'text' ? '💬 View Message' : '🔗 Open Link';
                                   const resPreview = parseButtonPreviewMarkup(setupResourceButtonText, resFallback);
                                   return (
                                     <>
@@ -2117,6 +2162,8 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
                                           </span>
                                         ) : itemType === 'file' ? (
                                           <FileText className="w-3.5 h-3.5 text-blue-300" />
+                                        ) : itemType === 'text' ? (
+                                          <MessageSquare className="w-3.5 h-3.5 text-blue-300" />
                                         ) : (
                                           <Link2 className="w-3.5 h-3.5 text-blue-300" />
                                         )}

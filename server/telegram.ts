@@ -2433,6 +2433,7 @@ export class TelegramService {
     }
     await storage.resetUserLinkWarning(chatId, resolvedId).catch(() => {});
     await storage.resetUserFraudWarning(chatId, resolvedId).catch(() => {});
+    await storage.resetUserManualWarning(chatId, resolvedId).catch(() => {});
 
     await this.callTelegramApi('answerCallbackQuery', {
       callback_query_id: cb.id,
@@ -2442,6 +2443,102 @@ export class TelegramService {
     if (cb.message?.message_id) {
       await this.renderOwnerModerationList(chatId, cb.message.message_id, kind, page);
     }
+  }
+
+  private static renderMessageTemplate(
+    rawContent: string,
+    vars: Record<string, string | number | undefined | null>,
+    rawHtmlKeys: string[] = []
+  ): string {
+    const rawSet = new Set(rawHtmlKeys.map((k) => k.toLowerCase()));
+    return String(rawContent || '').replace(/\{([a-zA-Z0-9_]+)\}/g, (match, keyName: string) => {
+      const lowerKey = keyName.toLowerCase();
+      let val: any = undefined;
+      for (const [k, v] of Object.entries(vars)) {
+        if (k.toLowerCase() === lowerKey) {
+          val = v;
+          break;
+        }
+      }
+      if (val === undefined || val === null) {
+        return match;
+      }
+      const str = String(val);
+      return rawSet.has(lowerKey) ? str : this.escapeHtml(str);
+    });
+  }
+
+  private static formatTelegramActor(
+    userObj: { id?: string | number; first_name?: string; firstName?: string; last_name?: string; lastName?: string; username?: string } | undefined | null,
+    fallbackLabel: string = 'Admin'
+  ): string {
+    if (!userObj) return this.escapeHtml(fallbackLabel);
+    const id = userObj.id !== undefined ? String(userObj.id).trim() : '';
+    const first = String(userObj.first_name || userObj.firstName || '').trim();
+    const last = String(userObj.last_name || userObj.lastName || '').trim();
+    const uname = userObj.username ? String(userObj.username).replace(/^@+/, '').trim() : '';
+    const displayName = [first, last].filter(Boolean).join(' ').trim() || (uname ? `@${uname}` : '') || fallbackLabel;
+    if (id && /^\d+$/.test(id)) {
+      return this.formatUserProfileLink(displayName, uname || undefined, id);
+    }
+    return this.escapeHtml(displayName);
+  }
+
+  private static async handlePrivateInfoCommand(message: any): Promise<void> {
+    const chatId = message?.chat?.id;
+    if (!chatId) return;
+    const [tpl, botUsername, admins, items, botUsers, meRes] = await Promise.all([
+      storage.getTemplate('BOT_INFO_MESSAGE'),
+      this.getBotUsername(),
+      storage.getAdmins(),
+      storage.getItems(),
+      storage.getBotUsers(),
+      this.callTelegramApi('getMe', {}).catch(() => null)
+    ]);
+
+    const botFirstName = String(meRes?.ok && meRes.result?.first_name ? meRes.result.first_name : 'Bot').trim();
+    const cleanBotUsername = `@${String(botUsername || '').replace(/^@+/, '')}`;
+    const enabledAdmins = (admins || []).filter((a: any) => a.enabled !== false);
+    const sortedAdmins = [...enabledAdmins].sort((a, b) => (a.role === 'owner' ? -1 : b.role === 'owner' ? 1 : 0));
+    const adminsList = sortedAdmins.length > 0
+      ? sortedAdmins
+          .map((a, idx) => {
+            const roleIcon = a.role === 'owner' ? '👑' : '🛡️';
+            const link = this.formatUserProfileLink(a.name || a.username || a.telegramId || 'Admin', a.username, a.telegramId || a.id);
+            return `${idx + 1}. ${roleIcon} ${link}`;
+          })
+          .join('\n')
+      : '<i>No admins configured.</i>';
+
+    const userLink = this.formatTelegramActor(message.from, 'User');
+    const userId = String(message.from?.id || chatId);
+    const activeItemsCount = (items || []).filter((it: any) => it.status !== 'disabled').length;
+    const totalUsers = (botUsers || []).length;
+
+    const rawContent = String(tpl?.content || '').trim() ||
+      "ℹ️ <b>Bot &amp; Admin Information</b>\n\n🤖 <b>Bot:</b> {bot_name} (<code>{bot_username}</code>)\n👤 <b>You:</b> {user} (<code>{user_id}</code>)\n📦 <b>Active Items:</b> <code>{total_items}</code>\n👥 <b>Total Users:</b> <code>{total_users}</code>\n\n🛡️ <b>Bot Admins ({admin_count}):</b>\n{admins_list}";
+
+    const renderedText = this.renderMessageTemplate(
+      rawContent,
+      {
+        bot_name: botFirstName,
+        bot_username: cleanBotUsername,
+        user: userLink,
+        user_id: userId,
+        admin_count: sortedAdmins.length,
+        admins_list: adminsList,
+        total_users: totalUsers,
+        total_items: activeItemsCount
+      },
+      ['user', 'admins_list']
+    );
+
+    await this.callTelegramApi('sendMessage', {
+      chat_id: chatId,
+      text: renderedText,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true
+    });
   }
 
   private static async handleGroupInfoCommand(message: any): Promise<void> {
@@ -2520,13 +2617,14 @@ export class TelegramService {
     chatId: string | number;
     action: 'ban' | 'mute';
     target: { id: string; name: string; username: string };
+    admin?: { id?: string | number; name?: string; first_name?: string; last_name?: string; username?: string };
     durationToken?: string;
     isPermanent?: boolean;
     reason?: string;
     replyToMessageId?: number;
     editMessageId?: number;
   }): Promise<{ ok: boolean; error?: string }> {
-    const { chatId, action, target, durationToken, reason, replyToMessageId, editMessageId } = params;
+    const { chatId, action, target, admin, durationToken, reason, replyToMessageId, editMessageId } = params;
     if (!target.id || !/^\d+$/.test(target.id)) {
       const errText = `❌ <b>User Not Found</b>\n<i>Could not resolve a Telegram User ID for <code>${this.escapeHtml(target.name || target.id || 'target')}</code>. Reply to their message or pass their numeric User ID.</i>`;
       if (editMessageId) {
@@ -2676,14 +2774,28 @@ export class TelegramService {
     }
 
     const userProfileLink = this.formatUserProfileLink(target.name, target.username, target.id);
-    const title = action === 'ban'
-      ? (isPermanent ? '🚫 <b>Banned Permanently</b>' : `🚫 <b>Banned for ${this.escapeHtml(parsedDur.displayLabel)}</b>`)
-      : (isPermanent ? '🔇 <b>Muted Permanently</b>' : `🔇 <b>Muted for ${this.escapeHtml(parsedDur.displayLabel)}</b>`);
+    const adminProfileLink = admin ? this.formatTelegramActor(admin, 'Admin') : 'Admin';
+    const durationDisplay = isPermanent ? 'Permanent' : parsedDur.displayLabel;
+    const reasonDisplay = (reason && reason.trim()) ? reason.trim() : 'No reason provided';
 
-    const confirmationText =
-      `${title}\n\n` +
-      `👤 <b>User:</b> ${userProfileLink}` +
-      (reason ? `\n📝 <b>Reason:</b> <i>${this.escapeHtml(reason)}</i>` : '');
+    const tplKey = action === 'ban' ? 'GROUP_BAN_NOTICE' : 'GROUP_MUTE_NOTICE';
+    const tpl = await storage.getTemplate(tplKey).catch(() => null);
+    const fallbackTpl = action === 'ban'
+      ? "🚫 <b>User Banned</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n⏱ <b>Duration:</b> <code>{duration}</code>\n📝 <b>Reason:</b> <i>{reason}</i>\n🛡️ <b>Admin:</b> {admin}"
+      : "🔇 <b>User Muted</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n⏱ <b>Duration:</b> <code>{duration}</code>\n📝 <b>Reason:</b> <i>{reason}</i>\n🛡️ <b>Admin:</b> {admin}";
+
+    const confirmationText = this.renderMessageTemplate(
+      (tpl?.content && tpl.content.trim()) ? tpl.content : fallbackTpl,
+      {
+        user: userProfileLink,
+        user_name: userProfileLink,
+        user_id: target.id,
+        duration: durationDisplay,
+        reason: reasonDisplay,
+        admin: adminProfileLink
+      },
+      ['user', 'user_name', 'admin']
+    );
 
     if (editMessageId) {
       await this.callTelegramApi('editMessageText', {
@@ -4948,10 +5060,14 @@ export class TelegramService {
       }
 
       const isRequestOnly = forceCheck.mode === 'request_only';
+      const pendingTpl = isRequestOnly ? await storage.getTemplate('FORCESUB_PENDING_NOTICE').catch(() => null) : null;
+      const customPendingAlert = pendingTpl?.content
+        ? String(pendingTpl.content).replace(/<[^>]+>/g, '').replace(/\{[^}]+\}/g, '').replace(/\s+/g, ' ').trim().slice(0, 180)
+        : '';
       await this.callTelegramApi('answerCallbackQuery', {
         callback_query_id: cb.id,
         text: isRequestOnly
-          ? 'Please send a join request to all required channels and groups first.'
+          ? (customPendingAlert || 'Please send a join request to all required channels and groups first.')
           : 'Please join all required channels and groups first.',
         show_alert: true
       }).catch(() => {});
@@ -5332,6 +5448,7 @@ export class TelegramService {
     // Load Editable Message Template from storage
     const templates = await storage.getTemplates();
     const template = templates['FORCESUB_PROMPT'];
+    const pendingTemplate = templates['FORCESUB_PENDING_NOTICE'];
     const botName = await this.getBotUsername();
 
     const legacyAutoJoinPrompt =
@@ -5359,6 +5476,7 @@ export class TelegramService {
       `👇 <i>Send join request(s) above, then tap <b>Verify / Try Again</b>.</i>`;
 
     const trimmedTemplate = template?.content?.trim() || '';
+    const trimmedPendingTemplate = pendingTemplate?.content?.trim() || '';
     const isUsingDefaultTemplate =
       !trimmedTemplate ||
       trimmedTemplate === defaultAutoJoinPrompt.trim() ||
@@ -5367,9 +5485,9 @@ export class TelegramService {
     const allChannelsRequestOnly =
       unjoinedChannels.length > 0 &&
       unjoinedChannels.every((c) => !this.resolveChannelAutoApprove(c, settings));
-    let promptText = isUsingDefaultTemplate
-      ? (allChannelsRequestOnly ? defaultRequestOnlyPrompt : defaultAutoJoinPrompt)
-      : trimmedTemplate;
+    let promptText = allChannelsRequestOnly
+      ? (trimmedPendingTemplate || defaultRequestOnlyPrompt)
+      : (isUsingDefaultTemplate ? defaultAutoJoinPrompt : trimmedTemplate);
 
     let userMention = '';
     let userDisplayName = '';
@@ -6105,11 +6223,23 @@ export class TelegramService {
                 stage: 'awaiting_token'
               };
               const cloneCancelBtn = this.buildManagedButton('clone_cancel', { callback_data: `clone_cancel:${fromId}` });
+              const cloneSetupTpl = await storage.getTemplate('CLONE_SETUP_MESSAGE').catch(() => null);
+              const cloneBotName = await this.getBotUsername();
+              const cloneSetupText = this.renderMessageTemplate(
+                (cloneSetupTpl?.content && cloneSetupTpl.content.trim())
+                  ? cloneSetupTpl.content
+                  : `🤖 <b>Clone File Bot — {step}</b>\n\nSend the <b>Bot Token</b> from <code>@BotFather</code>.`,
+                {
+                  step: 'Step 1/2',
+                  bot_name: `@${cloneBotName.replace(/^@/, '')}`,
+                  user: this.formatTelegramActor(message.from, 'Admin'),
+                  user_id: fromId
+                },
+                ['user']
+              );
               const promptRes = await this.callTelegramApi('sendMessage', {
                 chat_id: fromId,
-                text:
-                  `🤖 <b>Clone File Bot — Step 1/2</b>\n\n` +
-                  `Send the <b>Bot Token</b> from <code>@BotFather</code>.`,
+                text: cloneSetupText,
                 parse_mode: 'HTML',
                 ...(cloneCancelBtn ? { reply_markup: { inline_keyboard: [[cloneCancelBtn]] } } : {})
               });
@@ -6507,6 +6637,7 @@ export class TelegramService {
         chatId: message.chat.id,
         action: 'ban',
         target: parsed.target,
+        admin: message.from,
         durationToken: parsed.durationToken,
         reason: parsed.reason,
         replyToMessageId: message.message_id
@@ -6563,12 +6694,26 @@ export class TelegramService {
       }
       await storage.resetUserLinkWarning(message.chat.id, target.id);
       await storage.resetUserFraudWarning(message.chat.id, target.id);
+      await storage.resetUserManualWarning(message.chat.id, target.id);
       TelegramService.unbanUserInConnectedChats(target.id).catch(() => {});
 
       const userProfileLink = this.formatUserProfileLink(target.name, target.username, target.id);
+      const unbanTpl = await storage.getTemplate('GROUP_UNBAN_NOTICE').catch(() => null);
+      const unbanText = this.renderMessageTemplate(
+        (unbanTpl?.content && unbanTpl.content.trim())
+          ? unbanTpl.content
+          : "✅ <b>User Unbanned</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n🛡️ <b>Admin:</b> {admin}",
+        {
+          user: userProfileLink,
+          user_name: userProfileLink,
+          user_id: target.id,
+          admin: this.formatTelegramActor(message.from, 'Admin')
+        },
+        ['user', 'user_name', 'admin']
+      );
       await this.callTelegramApi('sendMessage', {
         chat_id: message.chat.id,
-        text: `✅ <b>User Unbanned</b>\n\n👤 <b>User:</b> ${userProfileLink}`,
+        text: unbanText,
         parse_mode: 'HTML',
         reply_to_message_id: message.message_id
       });
@@ -6645,6 +6790,7 @@ export class TelegramService {
         chatId: message.chat.id,
         action: 'mute',
         target: parsed.target,
+        admin: message.from,
         durationToken: parsed.durationToken,
         reason: parsed.reason,
         replyToMessageId: message.message_id
@@ -6711,11 +6857,25 @@ export class TelegramService {
       await storage.setBotUserMuted(target.id, false).catch(() => {});
       await storage.resetUserLinkWarning(message.chat.id, target.id);
       await storage.resetUserFraudWarning(message.chat.id, target.id);
+      await storage.resetUserManualWarning(message.chat.id, target.id);
 
       const userProfileLink = this.formatUserProfileLink(target.name, target.username, target.id);
+      const unmuteTpl = await storage.getTemplate('GROUP_UNMUTE_NOTICE').catch(() => null);
+      const unmuteText = this.renderMessageTemplate(
+        (unmuteTpl?.content && unmuteTpl.content.trim())
+          ? unmuteTpl.content
+          : "🔊 <b>User Unmuted</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n🛡️ <b>Admin:</b> {admin}",
+        {
+          user: userProfileLink,
+          user_name: userProfileLink,
+          user_id: target.id,
+          admin: this.formatTelegramActor(message.from, 'Admin')
+        },
+        ['user', 'user_name', 'admin']
+      );
       await this.callTelegramApi('sendMessage', {
         chat_id: message.chat.id,
-        text: `🔊 <b>User Unmuted</b>\n\n👤 <b>User:</b> ${userProfileLink}`,
+        text: unmuteText,
         parse_mode: 'HTML',
         reply_to_message_id: message.message_id
       });
@@ -6723,6 +6883,249 @@ export class TelegramService {
         setTimeout(() => {
           TelegramService.deleteUserMessage(message.chat.id, message.message_id).catch(() => {});
         }, 3000);
+      }
+      return;
+    }
+
+    // 2c-1. /warningmode Command (Admins Only): /warningmode [ban|mute|kick]
+    const warnModeMatch = text.match(/^\/warningmode(?:@\w+)?(?:\s+([\s\S]+))?$/i);
+    if (warnModeMatch) {
+      const canModerate = await this.isGroupModerator(message, fromId);
+      if (!canModerate) {
+        await this.replyNonGroupAdmin(message);
+        return;
+      }
+      const arg = (warnModeMatch[1] || '').trim().toLowerCase();
+      if (arg === 'ban' || arg === 'mute' || arg === 'kick') {
+        await storage.updateSettings({ groupWarningMode: arg });
+        const limit = Math.max(1, Math.min(100, Math.round(Number(groupSettings.groupWarningLimit) || 3)));
+        await this.callTelegramApi('sendMessage', {
+          chat_id: message.chat.id,
+          text: `⚙️ <b>Warning Mode Updated</b>\n\n⚡ <b>Action on Max Warnings (${limit}):</b> <code>${arg.toUpperCase()}</code>`,
+          parse_mode: 'HTML',
+          reply_to_message_id: message.message_id
+        });
+      } else {
+        const currentMode = groupSettings.groupWarningMode || 'ban';
+        const limit = Math.max(1, Math.min(100, Math.round(Number(groupSettings.groupWarningLimit) || 3)));
+        await this.callTelegramApi('sendMessage', {
+          chat_id: message.chat.id,
+          text:
+            `⚙️ <b>Group Warning Mode</b>\n\n` +
+            `• <b>Current Mode:</b> <code>${currentMode.toUpperCase()}</code>\n` +
+            `• <b>Max Warnings:</b> <code>${limit}</code>\n\n` +
+            `<b>Usage:</b>\n• <code>/warningmode ban</code>\n• <code>/warningmode mute</code>\n• <code>/warningmode kick</code>`,
+          parse_mode: 'HTML',
+          reply_to_message_id: message.message_id
+        });
+      }
+      return;
+    }
+
+    // 2c-2. /removewarning | /rmwarn | /unwarn Command (Admins Only)
+    const rmWarnMatch = text.match(/^\/(?:removewarning|rmwarn|unwarn)(?:@\w+)?(?:\s+([\s\S]+))?$/i);
+    if (rmWarnMatch) {
+      const canModerate = await this.isGroupModerator(message, fromId);
+      if (!canModerate) {
+        await this.replyNonGroupAdmin(message);
+        return;
+      }
+      const target = await this.resolveModerationTarget(message.chat.id, message, rmWarnMatch[1]);
+      if (!target.id || !/^\d+$/.test(target.id)) {
+        await this.callTelegramApi('sendMessage', {
+          chat_id: message.chat.id,
+          text: `ℹ️ <b>How to Remove Warning</b>\nReply to a member's message with <code>/removewarning</code> or run <code>/removewarning &lt;user_id_or_@username&gt;</code>.`,
+          parse_mode: 'HTML',
+          reply_to_message_id: message.message_id
+        });
+        return;
+      }
+      const maxWarnings = Math.max(1, Math.min(100, Math.round(Number(groupSettings.groupWarningLimit) || 3)));
+      const newCount = await storage.decrementUserManualWarning(message.chat.id, target.id);
+      const userProfileLink = this.formatUserProfileLink(target.name, target.username, target.id);
+      const adminProfileLink = this.formatTelegramActor(message.from, 'Admin');
+      const tpl = await storage.getTemplate('GROUP_WARNING_REMOVED_NOTICE').catch(() => null);
+      const removedText = this.renderMessageTemplate(
+        (tpl?.content && tpl.content.trim())
+          ? tpl.content
+          : "🧹 <b>Warning Removed</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n📊 <b>Warnings:</b> <code>{count}/{max}</code>\n🛡️ <b>Admin:</b> {admin}",
+        {
+          count: newCount,
+          max: maxWarnings,
+          user: userProfileLink,
+          user_id: target.id,
+          admin: adminProfileLink
+        },
+        ['user', 'admin']
+      );
+      await this.callTelegramApi('sendMessage', {
+        chat_id: message.chat.id,
+        text: removedText,
+        parse_mode: 'HTML',
+        reply_to_message_id: message.message_id
+      });
+      return;
+    }
+
+    // 2c-3. /warning | /warn Command (Admins Only): Reply /warning [reason] or /warning <user> [reason]
+    const warnMatch = text.match(/^\/(?:warning|warn)(?:@\w+)?(?:\s+([\s\S]+))?$/i);
+    if (warnMatch) {
+      const canModerate = await this.isGroupModerator(message, fromId);
+      if (!canModerate) {
+        await this.replyNonGroupAdmin(message);
+        return;
+      }
+      const rawArgs = (warnMatch[1] || '').trim();
+      let target: { id: string; name: string; username: string } = { id: '', name: '', username: '' };
+      let reason = '';
+
+      if (message.reply_to_message?.from?.id) {
+        const rep = message.reply_to_message.from;
+        target = {
+          id: String(rep.id),
+          name: [rep.first_name, rep.last_name].filter(Boolean).join(' ').trim() || rep.username || String(rep.id),
+          username: rep.username || ''
+        };
+        reason = rawArgs;
+      } else if (rawArgs) {
+        const parts = rawArgs.split(/\s+/);
+        const firstToken = parts[0];
+        target = await this.resolveModerationTarget(message.chat.id, message, firstToken);
+        reason = parts.slice(1).join(' ').trim();
+      }
+
+      if (!target.id || !/^\d+$/.test(target.id)) {
+        await this.callTelegramApi('sendMessage', {
+          chat_id: message.chat.id,
+          text: `ℹ️ <b>How to Warn</b>\nReply to a member's message with <code>/warning [reason]</code> or run <code>/warning &lt;user_id_or_@username&gt; [reason]</code>.`,
+          parse_mode: 'HTML',
+          reply_to_message_id: message.message_id
+        });
+        return;
+      }
+
+      if (await this.isGroupAdminOrCreator(message.chat.id, target.id)) {
+        await this.callTelegramApi('sendMessage', {
+          chat_id: message.chat.id,
+          text: '⚠️ <b>Action Skipped</b>\n<i>Administrators cannot be warned.</i>',
+          parse_mode: 'HTML',
+          reply_to_message_id: message.message_id
+        });
+        return;
+      }
+
+      const maxWarnings = Math.max(1, Math.min(100, Math.round(Number(groupSettings.groupWarningLimit) || 3)));
+      const warnMode: 'ban' | 'mute' | 'kick' =
+        groupSettings.groupWarningMode === 'mute'
+          ? 'mute'
+          : (groupSettings.groupWarningMode === 'kick' ? 'kick' : 'ban');
+      const warnCount = await storage.incrementUserManualWarning(message.chat.id, target.id);
+      const remaining = Math.max(0, maxWarnings - warnCount);
+      const reasonDisplay = reason || 'Rule violation';
+      const userProfileLink = this.formatUserProfileLink(target.name, target.username, target.id);
+      const adminProfileLink = this.formatTelegramActor(message.from, 'Admin');
+      const templates = await storage.getTemplates();
+
+      if (warnCount < maxWarnings) {
+        const warnTpl = templates.GROUP_WARNING_NOTICE;
+        const warnText = this.renderMessageTemplate(
+          (warnTpl?.content && warnTpl.content.trim())
+            ? warnTpl.content
+            : "⚠️ <b>Warning ({count}/{max})</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n📝 <b>Reason:</b> <i>{reason}</i>\n📌 <b>Remaining:</b> <code>{remaining}</code>\n🛡️ <b>Admin:</b> {admin}",
+          {
+            count: warnCount,
+            max: maxWarnings,
+            remaining,
+            reason: reasonDisplay,
+            user: userProfileLink,
+            user_id: target.id,
+            admin: adminProfileLink
+          },
+          ['user', 'admin']
+        );
+        await this.callTelegramApi('sendMessage', {
+          chat_id: message.chat.id,
+          text: warnText,
+          parse_mode: 'HTML',
+          reply_to_message_id: message.message_id,
+          reply_markup: {
+            inline_keyboard: [[
+              { text: '🧹 Remove Warning', callback_data: `rmwarn:${target.id}`, style: 'success' }
+            ]]
+          }
+        });
+      } else {
+        await storage.resetUserManualWarning(message.chat.id, target.id);
+        let actionTaken = 'Banned';
+        if (warnMode === 'mute') {
+          actionTaken = 'Muted';
+          await this.callTelegramApi('restrictChatMember', {
+            chat_id: message.chat.id,
+            user_id: Number(target.id),
+            permissions: {
+              can_send_messages: false,
+              can_send_audios: false,
+              can_send_documents: false,
+              can_send_photos: false,
+              can_send_videos: false,
+              can_send_video_notes: false,
+              can_send_voice_notes: false,
+              can_send_polls: false,
+              can_send_other_messages: false,
+              can_add_web_page_previews: false
+            }
+          }).catch(() => {});
+          await storage.setGroupMemberMuted(message.chat.id, target.id, true, {
+            reason: `Max warnings (${maxWarnings}/${maxWarnings}): ${reasonDisplay}`,
+            name: target.name,
+            username: target.username
+          });
+        } else if (warnMode === 'kick') {
+          actionTaken = 'Kicked';
+          await this.callTelegramApi('banChatMember', {
+            chat_id: message.chat.id,
+            user_id: Number(target.id)
+          }).catch(() => {});
+          await this.callTelegramApi('unbanChatMember', {
+            chat_id: message.chat.id,
+            user_id: Number(target.id),
+            only_if_banned: false
+          }).catch(() => {});
+        } else {
+          actionTaken = 'Banned';
+          await this.callTelegramApi('banChatMember', {
+            chat_id: message.chat.id,
+            user_id: Number(target.id)
+          }).catch(() => {});
+          await storage.setGroupMemberBanned(message.chat.id, target.id, true, {
+            reason: `Max warnings (${maxWarnings}/${maxWarnings}): ${reasonDisplay}`,
+            name: target.name,
+            username: target.username
+          });
+        }
+
+        const maxTpl = templates.GROUP_MAX_WARNING_NOTICE;
+        const maxText = this.renderMessageTemplate(
+          (maxTpl?.content && maxTpl.content.trim())
+            ? maxTpl.content
+            : "🚫 <b>Maximum Warnings Reached ({count}/{max})</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n⚡ <b>Action Taken:</b> <code>{action}</code>\n📝 <b>Reason:</b> <i>{reason}</i>\n🛡️ <b>Admin:</b> {admin}",
+          {
+            count: warnCount,
+            max: maxWarnings,
+            action: actionTaken,
+            reason: reasonDisplay,
+            user: userProfileLink,
+            user_id: target.id,
+            admin: adminProfileLink
+          },
+          ['user', 'admin']
+        );
+        await this.callTelegramApi('sendMessage', {
+          chat_id: message.chat.id,
+          text: maxText,
+          parse_mode: 'HTML',
+          reply_to_message_id: message.message_id
+        });
       }
       return;
     }
@@ -7106,7 +7509,8 @@ export class TelegramService {
         groupFfCmd.uid,
         message.message_id,
         true,
-        message.message_thread_id
+        message.message_thread_id,
+        message.from
       );
       return;
     }
@@ -7118,7 +7522,8 @@ export class TelegramService {
         groupBanInfoCmd.uid,
         message.message_id,
         true,
-        message.message_thread_id
+        message.message_thread_id,
+        message.from
       );
       return;
     }
@@ -7130,7 +7535,8 @@ export class TelegramService {
         groupLikeCmd.uid,
         message.message_id,
         true,
-        message.message_thread_id
+        message.message_thread_id,
+        message.from
       );
       return;
     }
@@ -9022,19 +9428,34 @@ export class TelegramService {
           ? `<code>@${this.escapeHtml(bot.ownerUsername)}</code>`
           : `<code>${this.escapeHtml(bot.ownerId || options?.ownerId || fromId)}</code>`);
     const cleanBotId = String(bot.adminUsername || bot.id).replace(/^clone_/i, '').replace(/[:_-]/g, '');
-
-    const successText =
+    const cloneSuccessTpl = await storage.getTemplate('CLONE_SUCCESS_MESSAGE').catch(() => null);
+    const defaultCloneSuccess =
       `✅ <b>File Bot Successfully Cloned</b>\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
-      `• 🤖 <b>Bot Name:</b> <code>${this.escapeHtml(bot.name)}</code>\n` +
-      `• 🔗 <b>Bot Username:</b> <code>@${this.escapeHtml(bot.username)}</code>\n` +
-      `• ⚙️ <b>Mode:</b> <code>📁 File Bot</code>\n` +
-      `• 👑 <b>Owner:</b> ${ownerDisplay}\n` +
+      `• 🤖 <b>Bot Name:</b> <code>{bot_name}</code>\n` +
+      `• 🔗 <b>Bot Username:</b> <code>@{bot_username}</code>\n` +
+      `• ⚙️ <b>Mode:</b> <code>{mode}</code>\n` +
+      `• 👑 <b>Owner:</b> {owner}\n` +
       `• 📡 <b>Status:</b> <code>Active &amp; Polling</code> 🟢\n\n` +
       `🔐 <b>Admin Panel Credentials</b>\n` +
-      `• 🌐 <b>Panel URL:</b> <code>${this.escapeHtml(bot.panelUrl || 'N/A')}</code>\n` +
-      `• 🆔 <b>Login ID:</b> <code>${this.escapeHtml(cleanBotId)}</code>\n` +
-      `• 🔑 <b>Password:</b> <code>${this.escapeHtml(bot.adminPassword || 'N/A')}</code>`;
+      `• 🌐 <b>Panel URL:</b> <code>{panel_url}</code>\n` +
+      `• 🆔 <b>Login ID:</b> <code>{login_id}</code>\n` +
+      `• 🔑 <b>Password:</b> <code>{password}</code>`;
+
+    const successText = this.renderMessageTemplate(
+      (cloneSuccessTpl?.content && cloneSuccessTpl.content.trim()) ? cloneSuccessTpl.content : defaultCloneSuccess,
+      {
+        bot_name: bot.name,
+        bot_username: bot.username,
+        mode: '📁 File Bot',
+        owner: ownerDisplay,
+        panel_url: bot.panelUrl || 'N/A',
+        login_id: cleanBotId,
+        password: bot.adminPassword || 'N/A',
+        user: ownerDisplay
+      },
+      ['owner', 'user']
+    );
 
     if (options?.editMessageId) {
       await this.callTelegramApi('editMessageText', {
@@ -9370,11 +9791,23 @@ export class TelegramService {
           stage: 'awaiting_token'
         };
         const cBtn = this.buildManagedButton('clone_cancel', { callback_data: `clone_cancel:${fromId}` });
+        const cloneSetupTpl = await storage.getTemplate('CLONE_SETUP_MESSAGE').catch(() => null);
+        const cloneBotName = await this.getBotUsername();
+        const cloneSetupText = this.renderMessageTemplate(
+          (cloneSetupTpl?.content && cloneSetupTpl.content.trim())
+            ? cloneSetupTpl.content
+            : `🤖 <b>Clone File Bot — {step}</b>\n\nSend the <b>Bot Token</b> from <code>@BotFather</code>.`,
+          {
+            step: 'Step 1/2',
+            bot_name: `@${cloneBotName.replace(/^@/, '')}`,
+            user: this.formatTelegramActor(message.from, 'Admin'),
+            user_id: fromId
+          },
+          ['user']
+        );
         const promptRes = await this.callTelegramApi('sendMessage', {
           chat_id: chatId,
-          text:
-            `🤖 <b>Clone File Bot — Step 1/2</b>\n\n` +
-            `Send the <b>Bot Token</b> from <code>@BotFather</code>.`,
+          text: cloneSetupText,
           parse_mode: 'HTML',
           ...(cBtn ? { reply_markup: { inline_keyboard: [[cBtn]] } } : {})
         });
@@ -9460,9 +9893,24 @@ export class TelegramService {
       const target = await this.resolveModerationTarget(null, message, privBanMatch[1]);
       await storage.setBotUserBanned(target.id, true);
       const userProfileLink = this.formatUserProfileLink(target.name, target.username, target.id);
+      const banTpl = await storage.getTemplate('GROUP_BAN_NOTICE').catch(() => null);
+      const banText = this.renderMessageTemplate(
+        (banTpl?.content && banTpl.content.trim())
+          ? banTpl.content
+          : "🚫 <b>User Banned</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n⏱ <b>Duration:</b> <code>{duration}</code>\n📝 <b>Reason:</b> <i>{reason}</i>\n🛡️ <b>Admin:</b> {admin}",
+        {
+          user: userProfileLink,
+          user_name: userProfileLink,
+          user_id: target.id,
+          duration: 'Permanent',
+          reason: 'Banned by administrator',
+          admin: this.formatTelegramActor(message.from, 'Admin')
+        },
+        ['user', 'user_name', 'admin']
+      );
       await this.callTelegramApi('sendMessage', {
         chat_id: chatId,
-        text: `🚫 <b>Banned permanently</b>\n\n👤 <b>User:</b> ${userProfileLink}`,
+        text: banText,
         parse_mode: 'HTML'
       });
       return;
@@ -9504,12 +9952,26 @@ export class TelegramService {
       await storage.setBotUserBanned(target.id, false);
       await storage.resetUserLinkWarning(target.id);
       await storage.resetUserFraudWarning(target.id);
+      await storage.resetUserManualWarning(target.id);
       TelegramService.unbanUserInConnectedChats(target.id).catch(() => {});
 
       const userProfileLink = this.formatUserProfileLink(target.name, target.username, target.id);
+      const unbanTpl = await storage.getTemplate('GROUP_UNBAN_NOTICE').catch(() => null);
+      const unbanText = this.renderMessageTemplate(
+        (unbanTpl?.content && unbanTpl.content.trim())
+          ? unbanTpl.content
+          : "✅ <b>User Unbanned</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n🛡️ <b>Admin:</b> {admin}",
+        {
+          user: userProfileLink,
+          user_name: userProfileLink,
+          user_id: target.id,
+          admin: this.formatTelegramActor(message.from, 'Admin')
+        },
+        ['user', 'user_name', 'admin']
+      );
       await this.callTelegramApi('sendMessage', {
         chat_id: chatId,
-        text: `✅ <b>User unbanned</b>\n\n👤 <b>User:</b> ${userProfileLink}`,
+        text: unbanText,
         parse_mode: 'HTML'
       });
       return;
@@ -9735,7 +10197,8 @@ export class TelegramService {
         privFfCmd.uid,
         message.message_id,
         false,
-        message.message_thread_id
+        message.message_thread_id,
+        message.from
       );
       return;
     }
@@ -9748,7 +10211,8 @@ export class TelegramService {
         privBanInfoCmd.uid,
         message.message_id,
         false,
-        message.message_thread_id
+        message.message_thread_id,
+        message.from
       );
       return;
     }
@@ -9761,8 +10225,15 @@ export class TelegramService {
         privLikeCmd.uid,
         message.message_id,
         false,
-        message.message_thread_id
+        message.message_thread_id,
+        message.from
       );
+      return;
+    }
+
+    // 2f-1. /info Command in Private Chat (Bot & Admin Info)
+    if (/^\/info(?:@\w+)?(?:\s+.*)?$/i.test(text.trim())) {
+      await this.handlePrivateInfoCommand(message);
       return;
     }
 
@@ -10886,9 +11357,19 @@ export class TelegramService {
 
     if (!item) {
       console.warn('[Telegram] Item not found for payload:', cleanPayload);
+      const notFoundTpl = await storage.getTemplate('ITEM_NOT_FOUND_MESSAGE');
+      const notFoundHtml = notFoundTpl?.content
+        ? this.renderMessageTemplate(notFoundTpl.content, {
+            payload: cleanPayload || '',
+            title: cleanPayload || 'Requested item',
+            user: options?.username ? `@${options.username.replace(/^@+/, '')}` : 'User',
+            user_name: options?.username ? `@${options.username.replace(/^@+/, '')}` : 'User',
+            user_id: String(chatId)
+          })
+        : '❌ <b>Item Not Found</b>\n<i>The requested file or link is no longer active.</i>';
       await this.callTelegramApi('sendMessage', {
         chat_id: chatId,
-        text: '❌ <b>Item Not Found</b>\n<i>The requested file or link is no longer active.</i>',
+        text: notFoundHtml,
         parse_mode: 'HTML'
       });
       return;
@@ -10944,12 +11425,23 @@ export class TelegramService {
       }).catch(() => {});
     }
 
-    // Immediately send "⏳ Preparing Delivery..." notice and capture its promise for cleanup in finally
+    // Immediately send "Preparing Delivery..." notice from template and capture its promise for cleanup in finally
+    const deliveryStatusTpl =
+      item.type === 'file' && !isTextOnlyItem && !options?.messageIdToEdit
+        ? await storage.getTemplate('DELIVERY_STATUS_MESSAGE')
+        : null;
+    const deliveryStatusHtml = deliveryStatusTpl?.content
+      ? this.renderMessageTemplate(deliveryStatusTpl.content, {
+          user_name: options?.username ? `@${options.username.replace(/^@+/, '')}` : 'User',
+          name: item.name || item.fileName || 'File',
+          type: item.type || 'file'
+        })
+      : '⏳ <b>Preparing Delivery...</b>\n<i>Fetching your requested file, please wait a moment.</i>';
     const deliveringMsgPromise =
       item.type === 'file' && !isTextOnlyItem && !options?.messageIdToEdit
         ? this.callTelegramApi('sendMessage', {
             chat_id: chatId,
-            text: '⏳ <b>Preparing Delivery...</b>\n<i>Fetching your requested file, please wait a moment.</i>',
+            text: deliveryStatusHtml,
             parse_mode: 'HTML'
           }).catch(() => null)
         : null;
@@ -11029,9 +11521,16 @@ export class TelegramService {
 
               let companionNoticeId: number | undefined = undefined;
               if (autoDeleteEnabled && settings.autoDeleteNoticeEnabled) {
+                const autoDeleteTpl = await storage.getTemplate('FILE_AUTO_DELETE_NOTICE');
+                const noticeHtml = autoDeleteTpl?.content
+                  ? this.renderMessageTemplate(autoDeleteTpl.content, {
+                      timeout: timeoutMinutes,
+                      name: item.name || 'text message'
+                    })
+                  : `⏳ <i>This message will automatically self-destruct in ${timeoutMinutes} ${timeoutMinutes === 1 ? 'minute' : 'minutes'}.</i>`;
                 const noticeRes = await this.callTelegramApi('sendMessage', {
                   chat_id: chatId,
-                  text: `⏳ <i>This message will automatically self-destruct in ${timeoutMinutes} ${timeoutMinutes === 1 ? 'minute' : 'minutes'}.</i>`,
+                  text: noticeHtml,
                   parse_mode: 'HTML'
                 });
                 if (noticeRes && noticeRes.ok && noticeRes.result?.message_id) {
@@ -11309,9 +11808,16 @@ export class TelegramService {
 
               let companionNoticeId: number | undefined = undefined;
               if (autoDeleteEnabled && settings.autoDeleteNoticeEnabled) {
+                const autoDeleteTpl = await storage.getTemplate('FILE_AUTO_DELETE_NOTICE');
+                const noticeHtml = autoDeleteTpl?.content
+                  ? this.renderMessageTemplate(autoDeleteTpl.content, {
+                      timeout: timeoutMinutes,
+                      name: item.fileName || item.name || (deliveredMessageIds.length > 1 ? 'these files' : 'file')
+                    })
+                  : `⏳ <i>${deliveredMessageIds.length > 1 ? 'These files' : 'This file'} will automatically self-destruct in ${timeoutMinutes} ${timeoutMinutes === 1 ? 'minute' : 'minutes'}. Please save or forward ${deliveredMessageIds.length > 1 ? 'them' : 'it'} now.</i>`;
                 const noticeRes = await this.callTelegramApi('sendMessage', {
                   chat_id: chatId,
-                  text: `⏳ <i>${deliveredMessageIds.length > 1 ? 'These files' : 'This file'} will automatically self-destruct in ${timeoutMinutes} ${timeoutMinutes === 1 ? 'minute' : 'minutes'}. Please save or forward ${deliveredMessageIds.length > 1 ? 'them' : 'it'} now.</i>`,
+                  text: noticeHtml,
                   parse_mode: 'HTML'
                 });
                 if (noticeRes && noticeRes.ok && noticeRes.result?.message_id) {
@@ -12124,7 +12630,13 @@ export class TelegramService {
     }
   }
 
-  private static buildLoadingProgressText(percent: number, statusText: string): string {
+  private static buildLoadingProgressText(
+    percent: number,
+    statusText: string,
+    uid?: string,
+    userHtml?: string,
+    customTemplateContent?: string
+  ): string {
     const safePct = Math.min(100, Math.max(0, percent));
     const totalBlocks = 10;
     const filledBlocks = Math.round((safePct / 100) * totalBlocks);
@@ -12132,6 +12644,19 @@ export class TelegramService {
     const statusLine = safePct >= 100
       ? `✅ <b>${this.escapeHtml(statusText || 'Profile Data Loaded Successfully!')}</b>`
       : `⏳ <b>${this.escapeHtml(statusText)}</b>`;
+    if (customTemplateContent && customTemplateContent.trim()) {
+      return this.renderMessageTemplate(
+        customTemplateContent,
+        {
+          uid: uid || '',
+          percent: safePct,
+          bar,
+          status: statusLine,
+          user: userHtml || 'User'
+        },
+        ['status', 'user']
+      );
+    }
     return [
       '<b>╭━━━ ⚡ 𝐅𝐄𝐓𝐂𝐇𝐈𝐍𝐆 𝐈𝐍𝐅𝐎 ⚡ ━━━╮</b>',
       '',
@@ -12575,7 +13100,8 @@ export class TelegramService {
   public static formatFreeFirePlayerMessage(
     apiData: any,
     fallbackUid: string,
-    headerTitle?: string
+    headerTitle?: string,
+    templateOpts?: { customTemplate?: string; userHtml?: string }
   ): string {
     const p = apiData?.player && typeof apiData.player === 'object' && !apiData.player.error ? apiData.player : apiData;
 
@@ -12649,6 +13175,34 @@ export class TelegramService {
     const rawSig = this.isPresentValue(p?.signature || apiData?.signature) ? String(p?.signature || apiData?.signature) : '';
     const cleanBio = rawSig ? this.cleanFfSignature(rawSig).slice(0, 300) : 'No bio set';
 
+    if (!headerTitle && templateOpts?.customTemplate && templateOpts.customTemplate.trim()) {
+      return this.renderMessageTemplate(
+        templateOpts.customTemplate,
+        {
+          uid,
+          nickname: name,
+          name,
+          region: regionDisplay,
+          level: String(level),
+          exp,
+          likes: String(likes),
+          br_rank: brRankRaw,
+          br_points: String(brPointsRaw),
+          cs_rank: csRankRaw,
+          cs_points: String(csPointsRaw),
+          honor_score: String(honorScoreRaw),
+          tier: accountTier,
+          price: valuationDisplay,
+          version: gameVersion,
+          created_at: createdAt,
+          last_login: lastLogin,
+          bio: cleanBio,
+          user: templateOpts.userHtml || 'User'
+        },
+        ['region', 'user']
+      );
+    }
+
     const headerBlock = headerTitle
       ? `<b>╭━━━ 🔥 𝐅𝐑𝐄𝐄 𝐅𝐈𝐑𝐄 🔥 ━━━╮</b>\n       ${headerTitle}\n<b>╰━━━━━━━━━━━━━━━━━━╯</b>`
       : '<b>╭━━━ 🔥 𝐅𝐑𝐄𝐄 𝐅𝐈𝐑𝐄 🔥 ━━━╮\n       💎 𝐏𝐋𝐀𝐘𝐄𝐑 𝐏𝐑𝐎𝐅𝐈𝐋𝐄\n╰━━━━━━━━━━━━━━━━━━╯</b>';
@@ -12703,13 +13257,36 @@ export class TelegramService {
     uid: string | null,
     messageId?: number,
     isGroup: boolean = false,
-    threadId?: number
+    threadId?: number,
+    fromUser?: any
   ): Promise<void> {
+    const userActor = this.formatTelegramActor(fromUser, 'User');
+    const [errTpl, loadingTpl, resultTpl] = await Promise.all([
+      storage.getTemplate('UID_CHECK_ERROR'),
+      storage.getTemplate('UID_CHECK_LOADING'),
+      storage.getTemplate('UID_CHECK_RESULT')
+    ]);
+
+    const formatUidError = (targetUid: string, errDetail: string): string => {
+      if (errTpl?.content && errTpl.content.trim()) {
+        return this.renderMessageTemplate(
+          errTpl.content,
+          {
+            uid: targetUid,
+            error: errDetail,
+            user: userActor
+          },
+          ['user']
+        );
+      }
+      return `❌ <b>${this.escapeHtml(errDetail)}</b>`;
+    };
+
     if (!uid) {
       this.setBotReaction(chatId, messageId, '😢').catch(() => {});
       const usageParams: any = {
         chat_id: chatId,
-        text: '⚠️ <b>Please provide a valid Free Fire UID.</b>\nExample: <code>/u 8674177274</code>',
+        text: formatUidError('N/A', 'Please provide a valid Free Fire UID. Example: /u 8674177274'),
         parse_mode: 'HTML'
       };
       if (isGroup && messageId) usageParams.reply_to_message_id = messageId;
@@ -12728,7 +13305,7 @@ export class TelegramService {
     // 2. Send initial 0% loading progress message immediately
     const loadingParams: any = {
       chat_id: chatId,
-      text: this.buildLoadingProgressText(0, 'Connecting to secure server...'),
+      text: this.buildLoadingProgressText(0, 'Connecting to secure server...', uid, userActor, loadingTpl?.content),
       parse_mode: 'HTML'
     };
     if (isGroup && messageId) loadingParams.reply_to_message_id = messageId;
@@ -12760,7 +13337,7 @@ export class TelegramService {
           await this.callTelegramApi('editMessageText', {
             chat_id: chatId,
             message_id: loadingMsgId,
-            text: this.buildLoadingProgressText(pct, label),
+            text: this.buildLoadingProgressText(pct, label, uid, userActor, loadingTpl?.content),
             parse_mode: 'HTML'
           }).catch(() => {});
         }
@@ -12770,7 +13347,7 @@ export class TelegramService {
       if (!data) {
         // Error state: react with sad/error emoji (😢) and show clean error message
         await this.setBotReaction(chatId, messageId, '😢');
-        const errHtml = '❌ <b>Player not found or API service is busy.</b> Please try again later.';
+        const errHtml = formatUidError(uid, 'Player not found or API service is busy. Please try again later.');
         if (loadingMsgId) {
           await this.callTelegramApi('editMessageText', {
             chat_id: chatId,
@@ -12797,13 +13374,16 @@ export class TelegramService {
         await this.callTelegramApi('editMessageText', {
           chat_id: chatId,
           message_id: loadingMsgId,
-          text: this.buildLoadingProgressText(100, 'Profile Data Loaded Successfully!'),
+          text: this.buildLoadingProgressText(100, 'Profile Data Loaded Successfully!', uid, userActor, loadingTpl?.content),
           parse_mode: 'HTML'
         }).catch(() => {});
         await sleep(200);
       }
 
-      const formattedText = this.formatFreeFirePlayerMessage(data, uid);
+      const formattedText = this.formatFreeFirePlayerMessage(data, uid, undefined, {
+        customTemplate: resultTpl?.content,
+        userHtml: userActor
+      });
       const replyMarkup = this.buildPlayerProfileReplyMarkup(uid);
 
       if (loadingMsgId) {
@@ -12833,7 +13413,7 @@ export class TelegramService {
     } catch (err: any) {
       console.error('[FreeFireUID] Command handler error:', err?.message || err);
       await this.setBotReaction(chatId, messageId, '😢');
-      const errHtml = '❌ <b>Player not found or API service is busy.</b> Please try again later.';
+      const errHtml = formatUidError(uid, 'Player not found or API service is busy. Please try again later.');
       if (loadingMsgId) {
         await this.callTelegramApi('editMessageText', {
           chat_id: chatId,
@@ -13396,17 +13976,54 @@ export class TelegramService {
     };
   }
 
-  public static formatFreeFireBanInfoMessage(info: {
-    uid: string;
-    name: string;
-    region: string;
-    level: string;
-    likes: string;
-    isBanned: boolean;
-    banType?: string;
-    banTime?: string;
-    banReason?: string;
-  }): string {
+  public static formatFreeFireBanInfoMessage(
+    info: {
+      uid: string;
+      name: string;
+      region: string;
+      level: string;
+      likes: string;
+      isBanned: boolean;
+      banType?: string;
+      banTime?: string;
+      banReason?: string;
+    },
+    templateOpts?: { customTemplate?: string; userHtml?: string }
+  ): string {
+    const statusLabel = info.isBanned ? '🚫 BANNED' : '✅ NOT BANNED';
+    const banTypeDisplay = info.isBanned
+      ? (this.isPresentValue(info.banType) ? String(info.banType).trim() : 'Permanent')
+      : 'None';
+    const banTimeDisplay = info.isBanned
+      ? (banTypeDisplay === 'Permanent'
+          ? 'Permanent'
+          : (this.isPresentValue(info.banTime) ? String(info.banTime).trim() : 'Unknown'))
+      : 'N/A';
+    const banReasonDisplay = info.isBanned
+      ? (this.isPresentValue(info.banReason) ? String(info.banReason).trim() : 'Not provided')
+      : 'Account is clean';
+
+    if (templateOpts?.customTemplate && templateOpts.customTemplate.trim()) {
+      return this.renderMessageTemplate(
+        templateOpts.customTemplate,
+        {
+          uid: info.uid,
+          nickname: info.name,
+          name: info.name,
+          region: info.region,
+          level: info.level,
+          likes: info.likes,
+          status: statusLabel,
+          ban_type: banTypeDisplay,
+          ban_period: banTimeDisplay,
+          ban_time: banTimeDisplay,
+          ban_reason: banReasonDisplay,
+          user: templateOpts.userHtml || 'User'
+        },
+        ['user']
+      );
+    }
+
     const baseLines = [
       '<b>╭━━━ 🛡️ 𝐁𝐀𝐍 𝐂𝐇𝐄𝐂𝐊 🛡️ ━━━╮</b>',
       '',
@@ -13423,14 +14040,6 @@ export class TelegramService {
     ];
 
     if (info.isBanned) {
-      const banTypeDisplay = this.isPresentValue(info.banType) ? String(info.banType).trim() : 'Permanent';
-      const banTimeDisplay = banTypeDisplay === 'Permanent'
-        ? 'Permanent'
-        : (this.isPresentValue(info.banTime) ? String(info.banTime).trim() : 'Unknown');
-      const banReasonDisplay = this.isPresentValue(info.banReason)
-        ? String(info.banReason).trim()
-        : 'Not provided';
-
       return [
         ...baseLines,
         '🚨 <b>Ban Status:</b> 🚫 BANNED',
@@ -13457,13 +14066,36 @@ export class TelegramService {
     uid: string | null,
     messageId?: number,
     isGroup: boolean = false,
-    threadId?: number
+    threadId?: number,
+    fromUser?: any
   ): Promise<void> {
+    const userActor = this.formatTelegramActor(fromUser, 'User');
+    const [errTpl, loadingTpl, resultTpl] = await Promise.all([
+      storage.getTemplate('BANINFO_ERROR'),
+      storage.getTemplate('BANINFO_LOADING'),
+      storage.getTemplate('BANINFO_RESULT')
+    ]);
+
+    const formatBanError = (targetUid: string, errDetail: string): string => {
+      if (errTpl?.content && errTpl.content.trim()) {
+        return this.renderMessageTemplate(
+          errTpl.content,
+          {
+            uid: targetUid,
+            error: errDetail,
+            user: userActor
+          },
+          ['user']
+        );
+      }
+      return `❌ <b>${this.escapeHtml(errDetail)}</b>`;
+    };
+
     if (!uid) {
       this.setBotReaction(chatId, messageId, '😢').catch(() => {});
       const usageParams: any = {
         chat_id: chatId,
-        text: '⚠️ <b>Please provide a valid Free Fire UID.</b>\nExample: <code>/baninfo 8674177274</code>',
+        text: formatBanError('N/A', 'Please provide a valid Free Fire UID. Example: /baninfo 8674177274'),
         parse_mode: 'HTML'
       };
       if (isGroup && messageId) usageParams.reply_to_message_id = messageId;
@@ -13479,9 +14111,13 @@ export class TelegramService {
     const randomReaction = this.getRandomUidReactionEmoji();
     this.setBotReaction(chatId, messageId, randomReaction).catch(() => {});
 
+    const loadingText = loadingTpl?.content && loadingTpl.content.trim()
+      ? this.renderMessageTemplate(loadingTpl.content, { uid, user: userActor }, ['user'])
+      : '🔍 <b>Checking Bancheck Information...</b>';
+
     const loadingParams: any = {
       chat_id: chatId,
-      text: '🔍 <b>Checking Bancheck Information...</b>',
+      text: loadingText,
       parse_mode: 'HTML'
     };
     if (isGroup && messageId) loadingParams.reply_to_message_id = messageId;
@@ -13500,9 +14136,10 @@ export class TelegramService {
 
       const banInfo = await fetchPromise;
       if (!banInfo || banInfo.errorMessage) {
-        const errHtml = banInfo?.errorMessage
-          ? `⚠️ <b>Bancheck Service Error</b>\n<i>${this.escapeHtml(banInfo.errorMessage)}</i>`
-          : '❌ <b>Player not found or Bancheck service is unavailable.</b> Please verify the UID and try again.';
+        const errHtml = formatBanError(
+          uid,
+          banInfo?.errorMessage || 'Player not found or Bancheck service is unavailable. Please verify the UID and try again.'
+        );
         if (loadingMsgId) {
           await this.callTelegramApi('editMessageText', {
             chat_id: chatId,
@@ -13519,7 +14156,10 @@ export class TelegramService {
         return;
       }
 
-      const formatted = this.formatFreeFireBanInfoMessage(banInfo);
+      const formatted = this.formatFreeFireBanInfoMessage(banInfo, {
+        customTemplate: resultTpl?.content,
+        userHtml: userActor
+      });
       if (loadingMsgId) {
         const editRes = await this.callTelegramApi('editMessageText', {
           chat_id: chatId,
@@ -13543,7 +14183,7 @@ export class TelegramService {
       }
     } catch (err: any) {
       console.error('[BanInfo] Command handler error:', err?.message || err);
-      const errHtml = '❌ <b>Failed to fetch Bancheck Information.</b> Please try again later.';
+      const errHtml = formatBanError(uid, 'Failed to fetch Bancheck Information. Please try again later.');
       if (loadingMsgId) {
         await this.callTelegramApi('editMessageText', {
           chat_id: chatId,
@@ -13814,15 +14454,36 @@ export class TelegramService {
     ].join('\n');
   }
 
-  public static formatFreeFireLikeMessage(result: {
-    uid: string;
-    playerName: string;
-    region: string;
-    beforeLikes: number;
-    afterLikes: number;
-    likesGiven: number;
-    statusLabel: string;
-  }): string {
+  public static formatFreeFireLikeMessage(
+    result: {
+      uid: string;
+      playerName: string;
+      region: string;
+      beforeLikes: number;
+      afterLikes: number;
+      likesGiven: number;
+      statusLabel: string;
+    },
+    templateOpts?: { customTemplate?: string; userHtml?: string }
+  ): string {
+    if (templateOpts?.customTemplate && templateOpts.customTemplate.trim()) {
+      return this.renderMessageTemplate(
+        templateOpts.customTemplate,
+        {
+          uid: result.uid,
+          nickname: result.playerName || 'Unknown',
+          name: result.playerName || 'Unknown',
+          region: result.region || 'Unknown',
+          likes_before: result.beforeLikes,
+          likes_after: result.afterLikes,
+          likes_added: result.likesGiven,
+          status: result.statusLabel || 'Liked By API',
+          user: templateOpts.userHtml || 'User'
+        },
+        ['user']
+      );
+    }
+
     const lines = [
       '<b>╭━━━ 👍 𝐋𝐈𝐊𝐄 𝐑𝐄𝐒𝐔𝐋𝐓 👍 ━━━╮</b>',
       '',
@@ -13857,13 +14518,42 @@ export class TelegramService {
     uid: string | null,
     messageId?: number,
     isGroup: boolean = false,
-    threadId?: number
+    threadId?: number,
+    fromUser?: any
   ): Promise<void> {
+    const userActor = this.formatTelegramActor(fromUser, 'User');
+    const [errTpl, alreadyTpl, successTpl] = await Promise.all([
+      storage.getTemplate('LIKE_ERROR'),
+      storage.getTemplate('LIKE_ALREADY_LIKED'),
+      storage.getTemplate('LIKE_SUCCESS')
+    ]);
+
+    const formatLikeError = (targetUid: string, errDetail: string): string => {
+      if (errTpl?.content && errTpl.content.trim()) {
+        return this.renderMessageTemplate(
+          errTpl.content,
+          {
+            uid: targetUid,
+            error: errDetail,
+            user: userActor
+          },
+          ['user']
+        );
+      }
+      return [
+        '<b>╭━━━ ❌ 𝐋𝐈𝐊𝐄 𝐅𝐀𝐈𝐋𝐄𝐃 ❌ ━━━╮</b>',
+        '',
+        `⚠️ <b>${this.escapeHtml(errDetail)}</b>`,
+        '',
+        '<b>╰━━━━ ⚡ 𝐃𝐀𝐑𝐊 𝐓𝐄𝐀𝐌 ⚡ ━━━━╯</b>'
+      ].join('\n');
+    };
+
     if (!uid) {
       this.setBotReaction(chatId, messageId, '😢').catch(() => {});
       const usageParams: any = {
         chat_id: chatId,
-        text: '⚠️ <b>Please provide a valid Free Fire UID.</b>\nExample: <code>/like 8674177274</code>',
+        text: formatLikeError('N/A', 'Please provide a valid Free Fire UID. Example: /like 8674177274'),
         parse_mode: 'HTML'
       };
       if (isGroup && messageId) usageParams.reply_to_message_id = messageId;
@@ -13885,16 +14575,9 @@ export class TelegramService {
 
     if (settings?.guestLikesEnabled === false) {
       await this.setBotReaction(chatId, messageId, '😢').catch(() => {});
-      const offHtml = [
-        '<b>╭━━━ ⚠️ 𝐋𝐈𝐊𝐄 𝐀𝐏𝐈 𝐎𝐅𝐅 ⚠️ ━━━╮</b>',
-        '',
-        '❌ <b>Like API is currently disabled.</b>',
-        '',
-        '<b>╰━━━━ ⚡ 𝐃𝐀𝐑𝐊 𝐓𝐄𝐀𝐌 ⚡ ━━━━╯</b>'
-      ].join('\n');
       const offParams: any = {
         chat_id: chatId,
-        text: offHtml,
+        text: formatLikeError(uid, 'Like API is currently disabled.'),
         parse_mode: 'HTML'
       };
       if (isGroup && messageId) offParams.reply_to_message_id = messageId;
@@ -13911,16 +14594,9 @@ export class TelegramService {
     );
     if (guestAccounts.length === 0) {
       await this.setBotReaction(chatId, messageId, '😢').catch(() => {});
-      const emptyHtml = [
-        '<b>╭━━━ ⚠️ 𝐋𝐈𝐊𝐄 𝐀𝐏𝐈 ⚠️ ━━━╮</b>',
-        '',
-        '❌ <b>Like API is currently unavailable.</b>',
-        '',
-        '<b>╰━━━━ ⚡ 𝐃𝐀𝐑𝐊 𝐓𝐄𝐀𝐌 ⚡ ━━━━╯</b>'
-      ].join('\n');
       const emptyParams: any = {
         chat_id: chatId,
-        text: emptyHtml,
+        text: formatLikeError(uid, 'Like API is currently unavailable.'),
         parse_mode: 'HTML'
       };
       if (isGroup && messageId) emptyParams.reply_to_message_id = messageId;
@@ -13973,17 +14649,28 @@ export class TelegramService {
 
       if (!result.ok) {
         await this.setBotReaction(chatId, messageId, '😢').catch(() => {});
-        const safeErrorText =
-          /guest|password|ff_guest/i.test(result.error || '')
-            ? 'Like API could not deliver likes right now. Please try again later.'
-            : result.error;
-        const errHtml = [
-          '<b>╭━━━ ❌ 𝐋𝐈𝐊𝐄 𝐅𝐀𝐈𝐋𝐄𝐃 ❌ ━━━╮</b>',
-          '',
-          `⚠️ <b>${this.escapeHtml(safeErrorText)}</b>`,
-          '',
-          '<b>╰━━━━ ⚡ 𝐃𝐀𝐑𝐊 𝐓𝐄𝐀𝐌 ⚡ ━━━━╯</b>'
-        ].join('\n');
+        let errHtml: string;
+        if (result.code === 'ALREADY_LIKED') {
+          errHtml = alreadyTpl?.content && alreadyTpl.content.trim()
+            ? this.renderMessageTemplate(
+                alreadyTpl.content,
+                {
+                  uid: result.uid || uid,
+                  nickname: result.playerName || 'Unknown',
+                  region: result.region || 'Unknown',
+                  likes_before: result.beforeLikes ?? 0,
+                  user: userActor
+                },
+                ['user']
+              )
+            : formatLikeError(uid, result.error);
+        } else {
+          const safeErrorText =
+            /guest|password|ff_guest/i.test(result.error || '')
+              ? 'Like API could not deliver likes right now. Please try again later.'
+              : result.error;
+          errHtml = formatLikeError(uid, safeErrorText);
+        }
 
         if (loadingMsgId) {
           await this.callTelegramApi('editMessageText', {
@@ -14016,7 +14703,10 @@ export class TelegramService {
         await sleep(250);
       }
 
-      const finalHtml = this.formatFreeFireLikeMessage(result);
+      const finalHtml = this.formatFreeFireLikeMessage(result, {
+        customTemplate: successTpl?.content,
+        userHtml: userActor
+      });
       if (loadingMsgId) {
         const editRes = await this.callTelegramApi('editMessageText', {
           chat_id: chatId,
@@ -14042,7 +14732,7 @@ export class TelegramService {
     } catch (err: any) {
       console.error('[FreeFireLike] Command handler error:', err?.message || err);
       await this.setBotReaction(chatId, messageId, '😢').catch(() => {});
-      const errHtml = '❌ <b>Failed to process likes right now.</b> Please try again later.';
+      const errHtml = formatLikeError(uid, 'Failed to process likes right now. Please try again later.');
       if (loadingMsgId) {
         await this.callTelegramApi('editMessageText', {
           chat_id: chatId,
@@ -15723,9 +16413,19 @@ export class TelegramService {
     const result = await storage.claimNextKeyFromPool(poolId, userId, username);
 
     if (result.status === 'not_found' || result.status === 'disabled') {
+      const notFoundTpl = await storage.getTemplate('ITEM_NOT_FOUND_MESSAGE');
+      const notFoundText = notFoundTpl?.content
+        ? this.renderMessageTemplate(notFoundTpl.content, {
+            payload: poolId,
+            title: 'Key Link',
+            user: username ? `@${username.replace(/^@+/, '')}` : 'User',
+            user_name: username ? `@${username.replace(/^@+/, '')}` : 'User',
+            user_id: String(userId)
+          })
+        : '❌ <b>Key Link Unavailable</b>\n<i>This key link is disabled or no longer exists.</i>';
       await this.callTelegramApi('sendMessage', {
         chat_id: chatId,
-        text: '❌ <b>Key Link Unavailable</b>\n<i>This key link is disabled or no longer exists.</i>',
+        text: notFoundText,
         parse_mode: 'HTML'
       });
       return;
@@ -15733,12 +16433,21 @@ export class TelegramService {
 
     if (result.status === 'expired') {
       const label = result.pool?.mode === 'shared' ? 'Link' : 'Batch';
+      const expiredTpl = await storage.getTemplate('ITEM_NOT_FOUND_MESSAGE');
+      const expiredText = expiredTpl?.content
+        ? this.renderMessageTemplate(expiredTpl.content, {
+            payload: poolId,
+            title: `${label}: ${result.pool?.title || 'Key Link'}`,
+            user: username ? `@${username.replace(/^@+/, '')}` : 'User',
+            user_name: username ? `@${username.replace(/^@+/, '')}` : 'User',
+            user_id: String(userId)
+          })
+        : `⏰ <b>Key Link Expired</b>\n\n` +
+          `<b>${label}:</b> ${this.escapeHtml(result.pool?.title || 'Key Link')}\n` +
+          `<i>This key distribution link has expired and is no longer active.</i>`;
       await this.callTelegramApi('sendMessage', {
         chat_id: chatId,
-        text:
-          `⏰ <b>Key Link Expired</b>\n\n` +
-          `<b>${label}:</b> ${this.escapeHtml(result.pool?.title || 'Key Link')}\n` +
-          `<i>This key distribution link has expired and is no longer active.</i>`,
+        text: expiredText,
         parse_mode: 'HTML'
       });
       return;
@@ -17848,12 +18557,25 @@ export class TelegramService {
         const chatType = cb.message?.chat?.type;
         const isGroup = chatType === 'group' || chatType === 'supergroup';
 
+        const cbUserActor = this.formatTelegramActor(cb.from, 'User');
+        const [uidErrTpl, uidResTpl] = await Promise.all([
+          storage.getTemplate('UID_CHECK_ERROR'),
+          storage.getTemplate('UID_CHECK_RESULT')
+        ]);
+
         if (!playerData) {
+          const cbErrHtml = uidErrTpl?.content && uidErrTpl.content.trim()
+            ? this.renderMessageTemplate(uidErrTpl.content, {
+                uid: targetUid || 'N/A',
+                error: 'Player not found or API service is busy. Please try again later.',
+                user: cbUserActor
+              }, ['user'])
+            : '❌ <b>Player not found or API service is busy.</b> Please try again later.';
           if (chatId && cb.message?.message_id) {
             if (isMediaMessage) {
               await this.callTelegramApi('sendMessage', {
                 chat_id: chatId,
-                text: '❌ <b>Player not found or API service is busy.</b> Please try again later.',
+                text: cbErrHtml,
                 parse_mode: 'HTML',
                 ...(threadId ? { message_thread_id: threadId } : {})
               }).catch(() => {});
@@ -17861,7 +18583,7 @@ export class TelegramService {
               await this.callTelegramApi('editMessageText', {
                 chat_id: chatId,
                 message_id: cb.message.message_id,
-                text: '❌ <b>Player not found or API service is busy.</b> Please try again later.',
+                text: cbErrHtml,
                 parse_mode: 'HTML'
               }).catch(() => {});
             }
@@ -17869,7 +18591,10 @@ export class TelegramService {
           return;
         }
 
-        const profileText = this.formatFreeFirePlayerMessage(playerData, targetUid);
+        const profileText = this.formatFreeFirePlayerMessage(playerData, targetUid, undefined, {
+          customTemplate: uidResTpl?.content,
+          userHtml: cbUserActor
+        });
         const replyMarkup = this.buildPlayerProfileReplyMarkup(targetUid);
 
         if (chatId && cb.message?.message_id) {
@@ -17997,12 +18722,29 @@ export class TelegramService {
       const isRequestOnly = forceCheck.mode === 'request_only';
 
       if (!forceCheck.allJoined) {
+        let alertText = isRequestOnly
+          ? 'Please send a join request to all required channels and groups first.'
+          : 'Please join all required channels and groups first.';
+        if (isRequestOnly) {
+          const pendingTpl = await storage.getTemplate('FORCESUB_PENDING_NOTICE').catch(() => null);
+          if (pendingTpl?.content) {
+            const plainNotice = pendingTpl.content
+              .replace(/\{channel_list\}/gi, forceCheck.unjoinedChannels.map((c) => c.name || c.username || c.chatId || c.id).join(', '))
+              .replace(/\{bot_name\}/gi, 'this bot')
+              .replace(/\{user\}/gi, cb.from?.first_name || 'User')
+              .replace(/\{user_id\}/gi, fromId)
+              .replace(/<[^>]+>/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+            if (plainNotice) {
+              alertText = plainNotice.slice(0, 190);
+            }
+          }
+        }
         // Display Telegram pop-up alert prompting user to join or send join request first
         await this.callTelegramApi('answerCallbackQuery', {
           callback_query_id: cb.id,
-          text: isRequestOnly
-            ? 'Please send a join request to all required channels and groups first.'
-            : 'Please join all required channels and groups first.',
+          text: alertText,
           show_alert: true
         });
         if (chatId && cb.message?.message_id) {
@@ -18546,10 +19288,74 @@ export class TelegramService {
           durationToken: pending.durationToken,
           isPermanent: Boolean(pending.isPermanent),
           reason: pending.reason,
+          admin: cb.from,
           editMessageId: cb.message?.message_id || pending.promptMessageId
         });
         return;
       }
+    }
+
+    // REMOVE WARNING CALLBACK BUTTON (rmwarn:<targetUserId>)
+    if (data && data.startsWith('rmwarn:')) {
+      const targetUserId = data.slice('rmwarn:'.length).trim();
+      if (!chatId || !targetUserId) {
+        await this.callTelegramApi('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
+        return;
+      }
+      const hasPriv =
+        (await this.isAuthorizedAdmin(fromId, cb.from?.username)) ||
+        (await this.isGroupAdminOrCreator(chatId, fromId));
+      if (!hasPriv) {
+        await this.callTelegramApi('answerCallbackQuery', {
+          callback_query_id: cb.id,
+          text: '⛔ Only group admins can remove warnings.',
+          show_alert: true
+        }).catch(() => {});
+        return;
+      }
+
+      const [nextCount, settings, tpl, knownMod, knownGlobal] = await Promise.all([
+        storage.decrementUserManualWarning(chatId, targetUserId),
+        storage.getSettings(),
+        storage.getTemplate('GROUP_WARNING_REMOVED_NOTICE'),
+        storage.getGroupMemberModeration(chatId, targetUserId).catch(() => null),
+        storage.findUserByIdOrUsername(targetUserId).catch(() => null)
+      ]);
+      const maxWarnings = Math.max(1, Math.min(100, Number(settings.groupWarningLimit) || 3));
+      const knownUser = knownMod || knownGlobal;
+      const targetLink = knownUser
+        ? this.formatUserProfileLink((knownUser as any).name || (knownUser as any).firstName || targetUserId, (knownUser as any).username, targetUserId)
+        : this.formatUserProfileLink(targetUserId, undefined, targetUserId);
+      const adminLink = this.formatTelegramActor(cb.from, 'Admin');
+      const rawContent = String(tpl?.content || '').trim() ||
+        '🧹 <b>Warning Removed</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n📊 <b>Warnings:</b> <code>{count}/{max}</code>\n🛡️ <b>Admin:</b> {admin}';
+      const removedHtml = this.renderMessageTemplate(
+        rawContent,
+        {
+          count: nextCount,
+          max: maxWarnings,
+          user: targetLink,
+          user_id: targetUserId,
+          admin: adminLink
+        },
+        ['user', 'admin']
+      );
+
+      await this.callTelegramApi('answerCallbackQuery', {
+        callback_query_id: cb.id,
+        text: `Warning removed (${nextCount}/${maxWarnings}).`
+      }).catch(() => {});
+
+      if (cb.message?.message_id) {
+        await this.callTelegramApi('editMessageText', {
+          chat_id: chatId,
+          message_id: cb.message.message_id,
+          text: removedHtml,
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: [] }
+        }).catch(() => {});
+      }
+      return;
     }
 
     // =========================================================================
@@ -24649,6 +25455,17 @@ export class TelegramBotManager {
     };
 
     await botStorage.saveAdmin(subAdminAccount);
+    const mainTemplates = await mainStorage.getTemplates().catch(() => ({}));
+    for (const tpl of Object.values(mainTemplates)) {
+      if (tpl && tpl.key) {
+        await botStorage.updateTemplate(tpl.key, tpl.content, {
+          mediaType: tpl.mediaType,
+          mediaUrl: tpl.mediaUrl,
+          buttons: tpl.buttons,
+          entities: tpl.entities
+        }).catch(() => {});
+      }
+    }
     await botStorage.persist(true);
 
     this.startBotInstance(newBot).catch(() => {});

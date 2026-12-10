@@ -91,10 +91,13 @@ export interface TemplateButton {
   callback_data?: string;
 }
 
+export type TemplateCategory = 'Core & Delivery' | 'Utility Commands' | 'Group Moderation' | 'Clone & System';
+
 export interface MessageTemplate {
   key: string;
   name: string;
   description: string;
+  category?: TemplateCategory;
   content: string;
   variables: string[];
   mediaType?: 'none' | 'photo' | 'video' | 'audio' | 'user_photo';
@@ -285,6 +288,7 @@ export interface BotSettings {
   welcomeAutoDeleteSeconds?: number;
   moderationDurations?: ModerationDurationPreset[];
   groupWarningLimit?: number;
+  groupWarningMode?: 'ban' | 'mute' | 'kick';
   botMode?: BotOperationalMode;
   chatWhitelistEnabled?: boolean;
   allowedChats?: AllowedChatEntry[];
@@ -504,10 +508,16 @@ function getStoredToken(): string | null {
   return null;
 }
 
-function storeToken(token: string): void {
+function storeToken(token: string, remember: boolean = true): void {
   memoryTokenFallback = token;
-  try { window.localStorage?.setItem(TOKEN_KEY, token); } catch {}
   try { window.sessionStorage?.setItem(TOKEN_KEY, token); } catch {}
+  try {
+    if (remember) {
+      window.localStorage?.setItem(TOKEN_KEY, token);
+    } else {
+      window.localStorage?.removeItem(TOKEN_KEY);
+    }
+  } catch {}
 }
 
 function wipeLocalAuthStorage(): void {
@@ -584,12 +594,12 @@ export const api = {
     }
   },
 
-  async login(telegramId: string, password: string): Promise<{ success: boolean; admin: AdminUser; token?: string; botId?: string; error?: string }> {
+  async login(telegramId: string, password: string, remember: boolean = true): Promise<{ success: boolean; admin: AdminUser; token?: string; botId?: string; error?: string }> {
     const activeBotId = getActiveBotId();
     const res = await authFetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ telegramId, username: telegramId, password, bot_id: activeBotId })
+      body: JSON.stringify({ telegramId, username: telegramId, password, remember, bot_id: activeBotId })
     });
     const data = await res.json();
     if (!res.ok) {
@@ -598,7 +608,7 @@ export const api = {
       throw err;
     }
     if (data.token) {
-      storeToken(data.token);
+      storeToken(data.token, remember);
     }
     if (data.botId) {
       setActiveBotId(data.botId);
@@ -899,8 +909,13 @@ export const api = {
   async updateTemplate(
     key: string,
     content: string,
-    extra?: { mediaType?: 'none' | 'photo' | 'video' | 'audio' | 'user_photo'; mediaUrl?: string; buttons?: TemplateButton[] }
-  ): Promise<{ success: boolean; template?: MessageTemplate }> {
+    extra?: {
+      mediaType?: 'none' | 'photo' | 'video' | 'audio' | 'user_photo';
+      mediaUrl?: string;
+      buttons?: TemplateButton[];
+      syncToClones?: boolean;
+    }
+  ): Promise<{ success: boolean; template?: MessageTemplate; syncedClones?: number }> {
     const res = await authFetch(`/api/templates/${key}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -911,9 +926,34 @@ export const api = {
     return data;
   },
 
-  async resetTemplates(): Promise<any> {
+  async resetTemplate(
+    key: string,
+    syncToClones: boolean = true
+  ): Promise<{ success: boolean; template?: MessageTemplate; syncedClones?: number }> {
+    const res = await authFetch(`/api/templates/${key}/reset`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ syncToClones })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to reset template');
+    return data;
+  },
+
+  async syncTemplatesToClones(): Promise<{ success: boolean; syncedClones?: number }> {
+    const res = await authFetch('/api/templates/sync-clones', {
+      method: 'POST'
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to sync templates to clone bots');
+    return data;
+  },
+
+  async resetTemplates(syncToClones: boolean = true): Promise<any> {
     const res = await authFetch('/api/templates-reset', {
-      method: 'PUT'
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ syncToClones })
     });
     return await res.json();
   },

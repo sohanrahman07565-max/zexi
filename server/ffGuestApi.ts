@@ -1653,7 +1653,7 @@ export class FreeFireGuestService {
       openId?: string;
       regionCode: string;
     }
-  ): Promise<{ ok: boolean; error?: string }> {
+  ): Promise<{ ok: boolean; alreadyLiked?: boolean; error?: string }> {
     try {
       const resolvedUrl = likeApiUrl
         .replace(/\{uid\}/gi, encodeURIComponent(payload.targetUid))
@@ -1701,16 +1701,18 @@ export class FreeFireGuestService {
       }
 
       if (json) {
+        const msgStr = String(json.error || json.message || '');
+        const isAlready = /already/i.test(msgStr);
         if (json.ok === false || json.success === false) {
-          return { ok: false, error: String(json.error || json.message || 'Like API rejected request') };
+          return { ok: false, alreadyLiked: isAlready, error: msgStr || 'Like API rejected request' };
         }
         const statusNum = Number(json.status);
         if (Number.isFinite(statusNum) && statusNum !== 1 && statusNum !== 200 && json.ok !== true && json.success !== true) {
-          return { ok: false, error: String(json.message || `Like API returned status ${statusNum}`) };
+          return { ok: false, alreadyLiked: isAlready, error: msgStr || `Like API returned status ${statusNum}` };
         }
         const given = Number(json.likes_given ?? json.likesGiven ?? json.LikesGivenByAPI ?? NaN);
         if (Number.isFinite(given) && given <= 0 && json.liked !== true && json.ok !== true) {
-          return { ok: false, error: String(json.message || 'No like added by upstream API') };
+          return { ok: false, alreadyLiked: isAlready, error: msgStr || 'No like added by upstream API' };
         }
       }
 
@@ -1727,6 +1729,7 @@ export class FreeFireGuestService {
   ): Promise<{
     ok: boolean;
     banned?: boolean;
+    alreadyLiked?: boolean;
     jwtToken?: string;
     serverUrl?: string;
     accountRegion?: string;
@@ -1788,13 +1791,19 @@ export class FreeFireGuestService {
         /(?:BR_LIKE_|ERR_|T_P_)/i.test(respText)
       ) {
         const isBanErr = /(?:account_banned|t_p_ban|banned|suspend)/i.test(respText);
+        const isAlreadyLiked = /(?:^|[^a-z])already(?:[^a-z]|$)|already_liked|br_like_already/i.test(respText);
         return {
           ok: false,
           banned: isBanErr,
+          alreadyLiked: isAlreadyLiked,
           jwtToken: majorRes.jwtToken,
           serverUrl,
           accountRegion: majorRes.accountRegion,
-          error: isBanErr ? 'Account Banned' : 'Daily like limit reached or target rejected'
+          error: isBanErr
+            ? 'Account Banned'
+            : isAlreadyLiked
+              ? 'Already liked today'
+              : 'Daily like limit reached or target rejected'
         };
       }
 
@@ -1937,10 +1946,11 @@ export class FreeFireGuestService {
       }
     | {
         ok: false;
-        code: 'INVALID_UID' | 'NO_GUEST_ACCOUNTS' | 'PLAYER_NOT_FOUND' | 'ALL_ACCOUNTS_FAILED';
+        code: 'INVALID_UID' | 'NO_GUEST_ACCOUNTS' | 'PLAYER_NOT_FOUND' | 'ALREADY_LIKED' | 'ALL_ACCOUNTS_FAILED';
         error: string;
         uid?: string;
         playerName?: string;
+        region?: string;
         beforeLikes?: number;
       }
   > {
@@ -1998,6 +2008,7 @@ export class FreeFireGuestService {
 
     let succeededAccounts = 0;
     let failedAccounts = 0;
+    let alreadyLikedAccounts = 0;
     let lastActiveJwt: { jwtToken: string; serverUrl: string } | null = null;
     const statusUpdates: Array<{
       id: string;
@@ -2028,7 +2039,7 @@ export class FreeFireGuestService {
             ...(authBan ? { isBanned: true, banType: 'Permanent', banReason: authRes.error || 'Account Banned' } : {})
           });
         } else if (customLikeApiUrl) {
-          const likeRes = await this.sendLikeViaCustomApi(customLikeApiUrl, customLikeApiKey, {
+          const likeRes: any = await this.sendLikeViaCustomApi(customLikeApiUrl, customLikeApiKey, {
             targetUid: cleanUid,
             guestUid: account.guestUid,
             guestPassword: account.guestPassword,
@@ -2046,6 +2057,7 @@ export class FreeFireGuestService {
             });
           } else {
             failedAccounts++;
+            if (likeRes.alreadyLiked) alreadyLikedAccounts++;
             const likeErr = likeRes.error || 'Like request failed';
             const likeBan = /\b(account_banned|banned|suspended)\b/i.test(likeErr);
             console.warn(`[FFLike] Account ${i + 1}/${activeAccounts.length} custom like failed: ${likeErr}`);
@@ -2074,6 +2086,7 @@ export class FreeFireGuestService {
             });
           } else {
             failedAccounts++;
+            if (likeRes.alreadyLiked) alreadyLikedAccounts++;
             const likeErr = likeRes.error || 'Like request failed';
             const likeBan = Boolean(likeRes.banned) || /(?:account_banned|banned|suspended)/i.test(likeErr);
             console.warn(`[FFLike] Account ${i + 1}/${activeAccounts.length} LikeProfile skipped: ${likeErr}`);
@@ -2109,12 +2122,24 @@ export class FreeFireGuestService {
     await storage.updateGuestAccountStatuses(statusUpdates).catch(() => {});
 
     if (succeededAccounts === 0) {
+      if (alreadyLikedAccounts > 0) {
+        return {
+          ok: false,
+          code: 'ALREADY_LIKED',
+          error: 'This UID has already been liked today. Please try again tomorrow.',
+          uid: cleanUid,
+          playerName: beforePlayer.name,
+          region: beforePlayer.regionDisplay,
+          beforeLikes: beforePlayer.likes
+        };
+      }
       return {
         ok: false,
         code: 'ALL_ACCOUNTS_FAILED',
         error: 'Like API could not deliver likes right now. Please try again later.',
         uid: cleanUid,
         playerName: beforePlayer.name,
+        region: beforePlayer.regionDisplay,
         beforeLikes: beforePlayer.likes
       };
     }

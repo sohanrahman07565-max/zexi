@@ -24,14 +24,13 @@
       (function () {
         try {
           var t = localStorage.getItem('admin_panel_theme');
-          if (t === 'light' || t === 'dark' || t === 'evening') {
-            document.documentElement.dataset.theme = t;
-            document.documentElement.style.colorScheme = t === 'light' ? 'light' : 'dark';
-            var m = document.querySelector('meta[name="theme-color"]');
-            if (m) m.setAttribute('content', t === 'light' ? '#eef2f6' : t === 'evening' ? '#161224' : '#090a0d');
-          } else {
-            document.documentElement.dataset.theme = 'dark';
+          if (t !== 'light' && t !== 'dark' && t !== 'evening') {
+            t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
           }
+          document.documentElement.dataset.theme = t;
+          document.documentElement.style.colorScheme = t === 'light' ? 'light' : 'dark';
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute('content', t === 'light' ? '#eef2f6' : t === 'evening' ? '#161224' : '#090a0d');
         } catch (e) {
           document.documentElement.dataset.theme = 'dark';
         }

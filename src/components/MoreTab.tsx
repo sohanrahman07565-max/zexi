@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { 
-  AdminUser, MessageTemplate, BotSettings, ModerationDurationPreset, UserReportRecord, FraudKeywordRule, JoinRequestRecord, AllowedChatEntry, KeyPoolRecord, KeyPoolMode, KeyGeneratorCharType, GuestAccountRecord, InlineButtonConfig, InlineButtonActionType, InlineButtonStyle, InlineButtonPlacement, AIProviderType, AIProviderClientConfig, AIConfigResponse, AIInstructionRule, AIMemoryCategory, AIMemoryEntry, BotUserRecord, api 
+  AdminUser, MessageTemplate, TemplateCategory, BotSettings, ModerationDurationPreset, UserReportRecord, FraudKeywordRule, JoinRequestRecord, AllowedChatEntry, KeyPoolRecord, KeyPoolMode, KeyGeneratorCharType, GuestAccountRecord, InlineButtonConfig, InlineButtonActionType, InlineButtonStyle, InlineButtonPlacement, AIProviderType, AIProviderClientConfig, AIConfigResponse, AIInstructionRule, AIMemoryCategory, AIMemoryEntry, BotUserRecord, api 
 } from '../lib/api';
 import { toast } from '../lib/toast';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
@@ -330,6 +330,40 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   const [templateMediaType, setTemplateMediaType] = useState<'none' | 'photo' | 'video' | 'audio' | 'user_photo'>('none');
   const [templateMediaUrl, setTemplateMediaUrl] = useState('');
   const [templateSaving, setTemplateSaving] = useState(false);
+  const [templateDrafts, setTemplateDrafts] = useState<Record<string, string>>(() => {
+    const initial: Record<string, string> = {};
+    Object.values(templates || {}).forEach((t) => {
+      if (t?.key) initial[t.key] = t.content || '';
+    });
+    return initial;
+  });
+  const [templateCategoryFilter, setTemplateCategoryFilter] = useState<'All' | TemplateCategory>('All');
+  const [templateSearch, setTemplateSearch] = useState('');
+  const [savingTemplateKey, setSavingTemplateKey] = useState<string | null>(null);
+  const [resettingTemplateKey, setResettingTemplateKey] = useState<string | null>(null);
+  const [syncingClones, setSyncingClones] = useState(false);
+  const [syncTemplatesWithClones, setSyncTemplatesWithClones] = useState(true);
+  const prevTemplatesRef = useRef<Record<string, string>>({});
+  const cardTextareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+  const cardSelectionsRef = useRef<Record<string, { start: number; end: number } | null>>({});
+
+  useEffect(() => {
+    setTemplateDrafts((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      Object.values(templates || {}).forEach((t) => {
+        if (!t?.key) return;
+        const prevSrvContent = prevTemplatesRef.current[t.key];
+        const currSrvContent = t.content || '';
+        if (!(t.key in next) || prevSrvContent !== currSrvContent) {
+          next[t.key] = currSrvContent;
+          changed = true;
+        }
+        prevTemplatesRef.current[t.key] = currSrvContent;
+      });
+      return changed ? next : prev;
+    });
+  }, [templates]);
 
   // Inline Button Manager state
   const [inlineButtonsMap, setInlineButtonsMap] = useState<Record<string, InlineButtonConfig>>({});
@@ -575,6 +609,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
       ? settings.moderationDurations
       : [{ label: '1 Day', value: '1d' }, { label: '5 Days', value: '5d' }],
     groupWarningLimit: settings?.groupWarningLimit ?? 3,
+    groupWarningMode: settings?.groupWarningMode === 'mute' ? 'mute' : settings?.groupWarningMode === 'kick' ? 'kick' : 'ban',
     autoApproveJoinRequests: settings?.autoApproveJoinRequests ?? true,
     requiredChannels: settings?.requiredChannels || [],
     adminNewPassword: ''
@@ -654,6 +689,10 @@ export const MoreTab: React.FC<MoreTabProps> = ({
             : [{ label: '1 Day', value: '1d' }, { label: '5 Days', value: '5d' }]
         );
         syncIfChanged('groupWarningLimit', settings.groupWarningLimit ?? 3);
+        syncIfChanged(
+          'groupWarningMode',
+          settings.groupWarningMode === 'mute' ? 'mute' : settings.groupWarningMode === 'kick' ? 'kick' : 'ban'
+        );
         syncIfChanged('autoApproveJoinRequests', settings.autoApproveJoinRequests ?? true);
         syncIfChanged('requiredChannels', Array.isArray(settings.requiredChannels) ? settings.requiredChannels : []);
         return next;
@@ -1639,16 +1678,23 @@ export const MoreTab: React.FC<MoreTabProps> = ({
     }
   };
 
-  // Save template edit
+  const isMainBotContext = (api.getActiveBotId() || currentUser.botId || 'main') === 'main';
+
+  // Save template edit (from modal)
   const handleSaveTemplate = async () => {
     if (!editingTemplate) return;
     setTemplateSaving(true);
     try {
-      await api.updateTemplate(editingTemplate.key, templateContent, {
+      const res = await api.updateTemplate(editingTemplate.key, templateContent, {
         mediaType: templateMediaType,
-        mediaUrl: templateMediaUrl.trim()
+        mediaUrl: templateMediaUrl.trim(),
+        syncToClones: isMainBotContext ? syncTemplatesWithClones : false
       });
-      toast.success('Message template saved successfully!');
+      setTemplateDrafts((prev) => ({ ...prev, [editingTemplate.key]: templateContent }));
+      const syncNote = isMainBotContext && syncTemplatesWithClones && (res.syncedClones || 0) > 0
+        ? ` (Synced to ${res.syncedClones} clone bot${res.syncedClones === 1 ? '' : 's'})`
+        : '';
+      toast.success(`Template "${editingTemplate.name}" saved!${syncNote}`);
       onRefreshTemplates();
       setEditingTemplate(null);
     } catch (err: any) {
@@ -1656,6 +1702,94 @@ export const MoreTab: React.FC<MoreTabProps> = ({
     } finally {
       setTemplateSaving(false);
     }
+  };
+
+  // Save template inline card directly
+  const handleSaveTemplateKey = async (tpl: MessageTemplate) => {
+    const contentToSave = templateDrafts[tpl.key] ?? tpl.content;
+    setSavingTemplateKey(tpl.key);
+    try {
+      const res = await api.updateTemplate(tpl.key, contentToSave, {
+        mediaType: tpl.mediaType,
+        mediaUrl: tpl.mediaUrl,
+        syncToClones: isMainBotContext ? syncTemplatesWithClones : false
+      });
+      prevTemplatesRef.current[tpl.key] = contentToSave;
+      setTemplateDrafts((prev) => ({ ...prev, [tpl.key]: contentToSave }));
+      const syncNote = isMainBotContext && syncTemplatesWithClones && (res.syncedClones || 0) > 0
+        ? ` & synced to ${res.syncedClones} clone bot${res.syncedClones === 1 ? '' : 's'}`
+        : '';
+      toast.success(`Saved "${tpl.name}"${syncNote}!`);
+      onRefreshTemplates();
+    } catch (err: any) {
+      toast.error(err.message || `Failed to save ${tpl.name}`);
+    } finally {
+      setSavingTemplateKey(null);
+    }
+  };
+
+  // Reset single template to built-in default
+  const handleResetSingleTemplate = async (tpl: MessageTemplate) => {
+    setResettingTemplateKey(tpl.key);
+    try {
+      const res = await api.resetTemplate(tpl.key, isMainBotContext ? syncTemplatesWithClones : false);
+      const resetContent = res.template?.content ?? tpl.content;
+      prevTemplatesRef.current[tpl.key] = resetContent;
+      setTemplateDrafts((prev) => ({ ...prev, [tpl.key]: resetContent }));
+      if (editingTemplate && editingTemplate.key === tpl.key && res.template) {
+        setEditingTemplate(res.template);
+        setTemplateContent(res.template.content);
+        setTemplateMediaType(res.template.mediaType || 'none');
+        setTemplateMediaUrl(res.template.mediaUrl || '');
+      }
+      const syncNote = isMainBotContext && syncTemplatesWithClones && (res.syncedClones || 0) > 0
+        ? ` & synced to ${res.syncedClones} clone bot${res.syncedClones === 1 ? '' : 's'}`
+        : '';
+      toast.success(`Reset "${tpl.name}" to default${syncNote}.`);
+      onRefreshTemplates();
+    } catch (err: any) {
+      toast.error(err.message || `Failed to reset ${tpl.name}`);
+    } finally {
+      setResettingTemplateKey(null);
+    }
+  };
+
+  // Manually push all current main templates to all Clone Bots
+  const handleSyncAllTemplatesToClones = async () => {
+    setSyncingClones(true);
+    try {
+      const res = await api.syncTemplatesToClones();
+      const count = res.syncedClones || 0;
+      toast.success(
+        count > 0
+          ? `Synced all templates to ${count} clone bot${count === 1 ? '' : 's'}!`
+          : 'No clone bots found to sync.'
+      );
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to sync templates to clone bots');
+    } finally {
+      setSyncingClones(false);
+    }
+  };
+
+  // Insert placeholder token at cursor inside inline card textarea
+  const insertPlaceholderInCard = (key: string, currentVal: string, token: string) => {
+    const el = cardTextareaRefs.current[key] || null;
+    const selRef = {
+      get current() {
+        return cardSelectionsRef.current[key] || null;
+      },
+      set current(val: { start: number; end: number } | null) {
+        cardSelectionsRef.current[key] = val;
+      }
+    };
+    insertAtCursor(
+      el,
+      currentVal,
+      token,
+      (nextVal) => setTemplateDrafts((prev) => ({ ...prev, [key]: nextVal })),
+      selRef
+    );
   };
 
   // Inline Button Manager helpers & handlers
@@ -2590,7 +2724,16 @@ export const MoreTab: React.FC<MoreTabProps> = ({
             </div>
           </div>
 
-          <div className="flex gap-2.5 pt-2">
+          <div className="flex flex-wrap gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => handleResetSingleTemplate(editingTemplate)}
+              disabled={resettingTemplateKey === editingTemplate.key || templateSaving}
+              className="px-3.5 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-amber-300 border border-zinc-700 text-xs font-semibold cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5 transition-all active:scale-95"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{resettingTemplateKey === editingTemplate.key ? 'Resetting...' : 'Reset Default'}</span>
+            </button>
             <button
               type="button"
               onClick={() => setEditingTemplate(null)}
@@ -3238,7 +3381,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
                     <span>Switch Bot &amp; Fleet Manager</span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-white/10 text-sky-200 font-semibold border border-white/20">
+                    <span className="hidden text-[10px] px-1.5 py-0.5 rounded-md bg-white/10 text-sky-200 font-semibold border border-white/20">
                       Multi-Bot
                     </span>
                   </div>
@@ -3277,7 +3420,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
                   <span>🔘 Inline Button Manager</span>
                   {Object.keys(inlineButtonsMap).length > 0 && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-sky-500/20 text-sky-200 font-mono font-semibold tabular-nums border border-sky-400/25">
+                    <span className="hidden text-[10px] px-1.5 py-0.5 rounded-md bg-sky-500/20 text-sky-200 font-mono font-semibold tabular-nums border border-sky-400/25">
                       {Object.values(inlineButtonsMap).filter((b) => b.enabled !== false && !b.deleted).length}/{Object.values(inlineButtonsMap).filter((b) => !b.deleted).length} Active
                     </span>
                   )}
@@ -3331,7 +3474,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
                   <span>Sub Force</span>
-                  <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold tabular-nums border ${
+                  <span className={`hidden text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold tabular-nums border ${
                     botSettings.forceSubEnabled
                       ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/30'
                       : 'bg-white/10 text-white/70 border-white/15'
@@ -3358,7 +3501,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
                   <span>Group Management</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-sky-500/20 text-sky-200 font-mono font-semibold tabular-nums border border-sky-400/25">
+                  <span className="hidden text-[10px] px-1.5 py-0.5 rounded-md bg-sky-500/20 text-sky-200 font-mono font-semibold tabular-nums border border-sky-400/25">
                     {[
                       Boolean(botSettings.linkDeleteEnabled),
                       Boolean(botSettings.antiForwardEnabled),
@@ -3384,7 +3527,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
                   <span>Broadcast System</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-purple-500/20 text-purple-200 font-mono font-semibold border border-purple-400/25">
+                  <span className="hidden text-[10px] px-1.5 py-0.5 rounded-md bg-purple-500/20 text-purple-200 font-mono font-semibold border border-purple-400/25">
                     {broadcastUsersCount > 0 ? `${broadcastUsersCount} Users` : 'Rich Media'}
                   </span>
                 </div>
@@ -3406,11 +3549,11 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
                   <span>User Reports</span>
                   {reportsList.filter(r => r.status === 'pending').length > 0 ? (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-rose-500/30 text-rose-200 font-mono font-semibold animate-pulse">
+                    <span className="hidden text-[10px] px-1.5 py-0.5 rounded-md bg-rose-500/30 text-rose-200 font-mono font-semibold animate-pulse">
                       {reportsList.filter(r => r.status === 'pending').length} Pending
                     </span>
                   ) : (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-white/10 text-white/70 font-mono">
+                    <span className="hidden text-[10px] px-1.5 py-0.5 rounded-md bg-white/10 text-white/70 font-mono">
                       {reportsList.length} Total
                     </span>
                   )}
@@ -3432,7 +3575,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
                   <span>Fraud &amp; Word Filter</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-200 font-mono font-semibold border border-amber-400/25">
+                  <span className="hidden text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-200 font-mono font-semibold border border-amber-400/25">
                     {fraudRulesList.filter(r => r.enabled).length} Active Rules
                   </span>
                 </div>
@@ -3454,7 +3597,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
                   <span>Chat Ignore / Whitelist</span>
                   <span
-                    className={`text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold tabular-nums ${
+                    className={`hidden text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold tabular-nums ${
                       chatWhitelistEnabled
                         ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/25'
                         : 'bg-white/10 text-white/70'
@@ -3480,7 +3623,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
                   <span>Key Generator</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-200 font-mono font-semibold border border-emerald-400/25 tabular-nums">
+                  <span className="hidden text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-200 font-mono font-semibold border border-emerald-400/25 tabular-nums">
                     {keyPoolsList.length} Links
                   </span>
                 </div>
@@ -3501,7 +3644,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
                   <span>Emoji Store</span>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-pink-500/20 text-pink-200 font-mono font-semibold">
+                  <span className="hidden text-[10px] px-1.5 py-0.5 rounded-md bg-pink-500/20 text-pink-200 font-mono font-semibold">
                     Hot
                   </span>
                 </div>
@@ -3513,7 +3656,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
           {/* More Guest Account */}
           <button
             onClick={() => setSubView('guest_accounts')}
-            className="more-menu-item tap w-full p-3.5 sm:p-4 flex items-center justify-between gap-2.5 hover:bg-white/[0.06] text-left transition-colors cursor-pointer"
+            className="hidden more-menu-item tap w-full p-3.5 sm:p-4 items-center justify-between gap-2.5 hover:bg-white/[0.06] text-left transition-colors cursor-pointer"
           >
             <div className="flex items-center gap-3 min-w-0 flex-1">
               <div className="lg-tile shrink-0" style={{ background: 'color-mix(in srgb, #f59e0b 20%, rgba(255,255,255,.06))' }}>
@@ -3523,7 +3666,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
                   <span>More Guest Account</span>
                   <span
-                    className={`text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold tabular-nums border ${
+                    className={`hidden text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold tabular-nums border ${
                       guestLikesEnabled
                         ? 'bg-amber-500/20 text-amber-200 border-amber-400/25'
                         : 'bg-white/10 text-white/70 border-white/15'
@@ -3550,7 +3693,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
                   <span>AI Management</span>
                   <span
-                    className={`text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold tabular-nums border ${
+                    className={`hidden text-[10px] px-1.5 py-0.5 rounded-md font-mono font-semibold tabular-nums border ${
                       aiConfigState.enabled && (aiConfigState.providers || []).some((p) => p.enabled && p.confirmed && p.hasKey)
                         ? 'bg-violet-500/20 text-violet-200 border-violet-400/30'
                         : 'bg-white/10 text-white/70 border-white/15'
@@ -3596,235 +3739,376 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   }
 
   // -------------------------------------------------------------
-  // SUB-VIEW: MESSAGE TEMPLATES (Sections 31-34)
+  // SUB-VIEW: MESSAGE TEMPLATES (Core, Utility, Moderation, System)
   // -------------------------------------------------------------
   if (subView === 'templates') {
-    const startTemplate = templates.START_MESSAGE;
-    const welcomeTemplate = templates.GROUP_WELCOME_MESSAGE;
-    const groupInfoTemplate = templates.GROUP_INFO_MESSAGE;
-    const otherTemplates = Object.values(templates).filter(
-      (t) =>
-        t.key !== 'START_MESSAGE' &&
-        t.key !== 'GROUP_WELCOME_MESSAGE' &&
-        t.key !== 'GROUP_INFO_MESSAGE' &&
-        t.key !== 'WEB_CODE_MESSAGE'
+    const CATEGORY_ORDER: TemplateCategory[] = [
+      'Utility Commands',
+      'Group Moderation',
+      'Core & Delivery',
+      'Clone & System'
+    ];
+    const CATEGORY_META: Record<TemplateCategory, { badgeClass: string; desc: string }> = {
+      'Utility Commands': {
+        badgeClass: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
+        desc: 'Editable responses for /u UID Checker, /baninfo, and /like commands'
+      },
+      'Group Moderation': {
+        badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+        desc: 'Ban, unban, mute, unmute, warning system, anti-link & Sub Force guard notices'
+      },
+      'Core & Delivery': {
+        badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+        desc: '/start, welcome, /info, file delivery status, auto-delete, /ai & buttons'
+      },
+      'Clone & System': {
+        badgeClass: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
+        desc: '/clone setup/confirmation and missing/expired item messages'
+      }
+    };
+
+    const resolveCategory = (tpl: MessageTemplate): TemplateCategory => {
+      if (tpl.category) return tpl.category;
+      if (tpl.key.startsWith('UID_CHECK_') || tpl.key.startsWith('BANINFO_') || tpl.key.startsWith('LIKE_')) {
+        return 'Utility Commands';
+      }
+      if (
+        tpl.key.startsWith('GROUP_BAN') ||
+        tpl.key.startsWith('GROUP_UNBAN') ||
+        tpl.key.startsWith('GROUP_MUTE') ||
+        tpl.key.startsWith('GROUP_UNMUTE') ||
+        tpl.key.startsWith('GROUP_WARNING') ||
+        tpl.key.startsWith('GROUP_MAX_WARNING') ||
+        tpl.key === 'ANTI_LINK_WARNING' ||
+        tpl.key === 'BAN_NOTICE' ||
+        tpl.key === 'FRAUD_KEYWORD_DEFAULT_REPLY' ||
+        tpl.key.startsWith('FORCESUB_')
+      ) {
+        return 'Group Moderation';
+      }
+      if (tpl.key.startsWith('CLONE_') || tpl.key === 'ITEM_NOT_FOUND_MESSAGE') {
+        return 'Clone & System';
+      }
+      return 'Core & Delivery';
+    };
+
+    const allTemplatesList = Object.values(templates || {}).filter(
+      (t) => t && t.key && t.key !== 'WEB_CODE_MESSAGE'
     );
+    const searchLower = templateSearch.trim().toLowerCase();
+
+    const filteredTemplates = allTemplatesList.filter((tpl) => {
+      const cat = resolveCategory(tpl);
+      if (templateCategoryFilter !== 'All' && cat !== templateCategoryFilter) {
+        return false;
+      }
+      if (!searchLower) return true;
+      return (
+        tpl.name.toLowerCase().includes(searchLower) ||
+        tpl.key.toLowerCase().includes(searchLower) ||
+        (tpl.description || '').toLowerCase().includes(searchLower) ||
+        (tpl.content || '').toLowerCase().includes(searchLower) ||
+        (tpl.variables || []).some((v) => v.toLowerCase().includes(searchLower))
+      );
+    });
+
+    const openModalForTemplate = (tpl: MessageTemplate) => {
+      const liveDraft = templateDrafts[tpl.key] ?? tpl.content;
+      setEditingTemplate(tpl);
+      setTemplateContent(liveDraft);
+      setTemplateMediaType(tpl.mediaType || 'none');
+      setTemplateMediaUrl(tpl.mediaUrl || '');
+    };
+
+    const renderTemplateCard = (tpl: MessageTemplate) => {
+      const cat = resolveCategory(tpl);
+      const draftValue = templateDrafts[tpl.key] ?? tpl.content ?? '';
+      const hasChanges = draftValue !== (tpl.content ?? '');
+      const isSaving = savingTemplateKey === tpl.key;
+      const isResetting = resettingTemplateKey === tpl.key;
+      const supportsMedia = tpl.key === 'START_MESSAGE' || tpl.key === 'GROUP_WELCOME_MESSAGE';
+      const lineCount = Math.max(3, Math.min(10, draftValue.split('\n').length + 1));
+
+      return (
+        <div
+          key={tpl.key}
+          className={`glass-panel rounded-2xl p-4 border transition-all space-y-3 flex flex-col ${
+            hasChanges ? 'border-blue-500/60 shadow-md shadow-blue-500/10' : 'border-zinc-800/80 hover:border-zinc-700/80'
+          }`}
+        >
+          {/* Card Header */}
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${CATEGORY_META[cat].badgeClass}`}>
+                  {cat}
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-zinc-900 text-zinc-400 border border-zinc-800">
+                  {tpl.key}
+                </span>
+                {supportsMedia && tpl.mediaType && tpl.mediaType !== 'none' && (tpl.mediaType === 'user_photo' || tpl.mediaUrl) && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-800 text-zinc-200 border border-zinc-700">
+                    {tpl.mediaType === 'video'
+                      ? '🎥 Video'
+                      : tpl.mediaType === 'audio'
+                      ? '🎵 Audio'
+                      : tpl.mediaType === 'user_photo'
+                      ? '👤 User Photo'
+                      : '📸 Photo'}
+                  </span>
+                )}
+                {hasChanges && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                    Unsaved
+                  </span>
+                )}
+              </div>
+              <h4 className="text-sm font-bold text-white break-words">{tpl.name}</h4>
+              {tpl.description && (
+                <p className="text-[11px] text-zinc-400 leading-relaxed">{tpl.description}</p>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => openModalForTemplate(tpl)}
+              title={supportsMedia ? 'Edit text & media attachment' : 'Open expanded editor'}
+              className="px-2.5 py-1.5 rounded-xl bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+            >
+              <Edit2 className="w-3 h-3" />
+              <span>{supportsMedia ? 'Media / Full' : 'Expand'}</span>
+            </button>
+          </div>
+
+          {/* Inline Editable Textarea */}
+          <div
+            data-no-tab-swipe="true"
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+          >
+            <textarea
+              ref={(el) => {
+                cardTextareaRefs.current[tpl.key] = el;
+              }}
+              rows={lineCount}
+              value={draftValue}
+              onChange={(e) => {
+                const val = e.target.value;
+                setTemplateDrafts((prev) => ({ ...prev, [tpl.key]: val }));
+                if (typeof e.currentTarget.selectionStart === 'number' && typeof e.currentTarget.selectionEnd === 'number') {
+                  cardSelectionsRef.current[tpl.key] = {
+                    start: e.currentTarget.selectionStart,
+                    end: e.currentTarget.selectionEnd
+                  };
+                }
+              }}
+              onSelect={(e) => {
+                if (typeof e.currentTarget.selectionStart === 'number' && typeof e.currentTarget.selectionEnd === 'number') {
+                  cardSelectionsRef.current[tpl.key] = {
+                    start: e.currentTarget.selectionStart,
+                    end: e.currentTarget.selectionEnd
+                  };
+                }
+              }}
+              onBlur={(e) => {
+                if (typeof e.currentTarget.selectionStart === 'number' && typeof e.currentTarget.selectionEnd === 'number') {
+                  cardSelectionsRef.current[tpl.key] = {
+                    start: e.currentTarget.selectionStart,
+                    end: e.currentTarget.selectionEnd
+                  };
+                }
+              }}
+              className="w-full bg-zinc-950/90 border border-zinc-800 rounded-xl p-3 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/30 leading-relaxed"
+              placeholder="Enter template HTML text..."
+            />
+          </div>
+
+          {/* Dynamic Variables / Placeholders */}
+          {(tpl.key === 'START_MESSAGE' || (tpl.variables && tpl.variables.length > 0)) && (
+            <div className="space-y-1">
+              <span className="text-[10px] font-semibold text-zinc-400">
+                Available Placeholders (tap to insert):
+              </span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {tpl.key === 'START_MESSAGE' && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => insertPlaceholderInCard(tpl.key, draftValue, '@username')}
+                    className="px-2 py-0.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-300 text-[10px] font-mono font-semibold cursor-pointer transition-all active:scale-95"
+                  >
+                    +@username
+                  </button>
+                )}
+                {(tpl.variables || []).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => insertPlaceholderInCard(tpl.key, draftValue, `{${v}}`)}
+                    className="px-2 py-0.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/80 text-red-400 text-[10px] font-mono cursor-pointer transition-all active:scale-95"
+                  >
+                    +{`{${v}}`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Save & Reset Default Action Row */}
+          <div className="flex items-center gap-2 pt-1 mt-auto">
+            <button
+              type="button"
+              onClick={() => handleResetSingleTemplate(tpl)}
+              disabled={isResetting || isSaving}
+              className="px-3 py-2 rounded-xl bg-zinc-800/90 hover:bg-zinc-700 border border-zinc-700 text-amber-300 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all active:scale-95"
+            >
+              <RotateCcw className={`w-3.5 h-3.5 ${isResetting ? 'animate-spin' : ''}`} />
+              <span>{isResetting ? 'Resetting...' : 'Reset Default'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSaveTemplateKey(tpl)}
+              disabled={isSaving || isResetting}
+              className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all active:scale-95 ${
+                hasChanges
+                  ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-600/25'
+                  : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+              }`}
+            >
+              {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+              <span>{isSaving ? 'Saving...' : 'Save'}</span>
+            </button>
+          </div>
+        </div>
+      );
+    };
+
+    const categoriesToRender: TemplateCategory[] =
+      templateCategoryFilter === 'All' ? CATEGORY_ORDER : [templateCategoryFilter];
 
     return (
       <div className="space-y-4 pb-28 md:pb-8">
+        {/* Top Header */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             {renderSubViewBackButton('menu', 'Back to More')}
             <h2 className="text-base font-bold text-white truncate">Message Templates</h2>
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-zinc-800 border border-zinc-700 text-zinc-300 tabular-nums">
+              {filteredTemplates.length} / {allTemplatesList.length}
+            </span>
           </div>
-          <span className="text-xs text-zinc-400 shrink-0">Live Bot Messages</span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {isMainBotContext && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSyncTemplatesWithClones((v) => !v)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    syncTemplatesWithClones
+                      ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40'
+                      : 'bg-zinc-900 text-zinc-400 border-zinc-800'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Auto-Sync Clones: {syncTemplatesWithClones ? 'ON' : 'OFF'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSyncAllTemplatesToClones}
+                  disabled={syncingClones}
+                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-all active:scale-95"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingClones ? 'animate-spin' : ''}`} />
+                  <span>{syncingClones ? 'Syncing...' : 'Sync All to Clones'}</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
-        {/* Featured Templates: /start, Group Welcome & Group Info */}
-        <div className="grid grid-cols-1 xl:grid-cols-3 gap-3.5 items-stretch">
-          {startTemplate && (
-            <div className="p-4 rounded-2xl bg-gradient-to-br from-sky-500/15 via-indigo-500/10 to-zinc-900 border border-red-500/40 shadow-lg space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 flex-wrap mb-1">
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-500/20 text-sky-300 border border-red-500/30">
-                      /start Command
-                    </span>
-                    {startTemplate.mediaType && startTemplate.mediaType !== 'none' && (startTemplate.mediaType === 'user_photo' || startTemplate.mediaUrl) && (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-800 text-zinc-200 border border-zinc-700">
-                        {startTemplate.mediaType === 'video'
-                          ? '🎥 Video'
-                          : startTemplate.mediaType === 'audio'
-                          ? '🎵 Audio'
-                          : startTemplate.mediaType === 'user_photo'
-                          ? '👤 User Photo'
-                          : '📸 Photo'}
-                      </span>
-                    )}
+        {/* Search & Category Tabs */}
+        <div className="glass-panel rounded-2xl p-3 border border-zinc-800/80 space-y-2.5">
+          <div className="relative">
+            <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={templateSearch}
+              onChange={(e) => setTemplateSearch(e.target.value)}
+              placeholder="Search templates by command (/u, /baninfo, /like, /ban, /warning), title, or placeholder..."
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl pl-9 pr-8 py-2 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
+            />
+            {templateSearch && (
+              <button
+                type="button"
+                onClick={() => setTemplateSearch('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {(['All', ...CATEGORY_ORDER] as const).map((cat) => {
+              const count =
+                cat === 'All'
+                  ? allTemplatesList.length
+                  : allTemplatesList.filter((t) => resolveCategory(t) === cat).length;
+              const active = templateCategoryFilter === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setTemplateCategoryFilter(cat)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer transition-all ${
+                    active
+                      ? 'bg-blue-600 text-white border-blue-500 shadow-sm'
+                      : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-700'
+                  }`}
+                >
+                  {cat} <span className="opacity-75 font-mono">({count})</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Categorized Template Grid */}
+        {filteredTemplates.length === 0 ? (
+          <div className="glass-panel rounded-2xl p-8 border border-zinc-800 text-center space-y-2">
+            <p className="text-sm font-semibold text-white">No templates match your search</p>
+            <p className="text-xs text-zinc-400">Clear your filter or search query to view all bot message templates.</p>
+          </div>
+        ) : (
+          <div className="space-y-6">
+            {categoriesToRender.map((cat) => {
+              const catTemplates = filteredTemplates.filter((t) => resolveCategory(t) === cat);
+              if (catTemplates.length === 0) return null;
+              return (
+                <div key={cat} className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                    <div className="space-y-0.5">
+                      <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                        <span>{cat}</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono border ${CATEGORY_META[cat].badgeClass}`}>
+                          {catTemplates.length}
+                        </span>
+                      </h3>
+                      <p className="text-[11px] text-zinc-400">{CATEGORY_META[cat].desc}</p>
+                    </div>
                   </div>
-                  <h3 className="text-sm font-bold text-white break-words">{startTemplate.name}</h3>
-                </div>
-                <button
-                  onClick={() => {
-                    setEditingTemplate(startTemplate);
-                    setTemplateContent(startTemplate.content);
-                    setTemplateMediaType(startTemplate.mediaType || 'none');
-                    setTemplateMediaUrl(startTemplate.mediaUrl || '');
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-sm"
-                >
-                  <Edit2 className="w-3.5 h-3.5" />
-                  <span>Edit /start Msg</span>
-                </button>
-              </div>
 
-              <div
-                data-no-tab-swipe="true"
-                onTouchStart={(e) => e.stopPropagation()}
-                onTouchEnd={(e) => e.stopPropagation()}
-                className="p-3 rounded-xl bg-zinc-950/80 border border-zinc-800 text-xs font-mono text-zinc-200 whitespace-pre-wrap break-words overflow-x-auto"
-              >
-                {startTemplate.content}
-              </div>
-
-              <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-zinc-400 pt-0.5">
-                <span className="text-zinc-500 font-medium">Placeholders:</span>
-                {(startTemplate.variables || ['user_name', 'user_id', 'bot_name']).map((v) => (
-                  <span key={v} className="bg-zinc-800 border border-zinc-700/60 px-1.5 py-0.5 rounded text-red-400 font-mono">
-                    {`{${v}}`}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {welcomeTemplate && (
-            <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-500/15 via-teal-500/10 to-zinc-900 border border-emerald-500/40 shadow-lg space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 flex-wrap mb-1">
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                      Group Join
-                    </span>
-                    {welcomeTemplate.mediaType && welcomeTemplate.mediaType !== 'none' && welcomeTemplate.mediaUrl && (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-800 text-zinc-200 border border-zinc-700">
-                        {welcomeTemplate.mediaType === 'video' ? '🎥 Video' : '📸 Photo'}
-                      </span>
-                    )}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-stretch">
+                    {catTemplates.map(renderTemplateCard)}
                   </div>
-                  <h3 className="text-sm font-bold text-white break-words">{welcomeTemplate.name}</h3>
                 </div>
-                <button
-                  onClick={() => {
-                    setEditingTemplate(welcomeTemplate);
-                    setTemplateContent(welcomeTemplate.content);
-                    setTemplateMediaType(welcomeTemplate.mediaType || 'none');
-                    setTemplateMediaUrl(welcomeTemplate.mediaUrl || '');
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-sm"
-                >
-                  <Edit2 className="w-3.5 h-3.5" />
-                  <span>Edit Welcome Msg</span>
-                </button>
-              </div>
-
-              <div
-                data-no-tab-swipe="true"
-                onTouchStart={(e) => e.stopPropagation()}
-                onTouchEnd={(e) => e.stopPropagation()}
-                className="p-3 rounded-xl bg-zinc-950/80 border border-zinc-800 text-xs font-mono text-zinc-200 whitespace-pre-wrap break-words overflow-x-auto"
-              >
-                {welcomeTemplate.content}
-              </div>
-
-              <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-zinc-400 pt-0.5">
-                <span className="text-zinc-500 font-medium">Placeholders:</span>
-                {(welcomeTemplate.variables || ['username', 'first_name', 'first', 'last_name', 'last', 'user_id', 'id']).map((v) => (
-                  <span key={v} className="bg-zinc-800 border border-zinc-700/60 px-1.5 py-0.5 rounded text-emerald-300 font-mono">
-                    {`{${v}}`}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {groupInfoTemplate && (
-            <div className="p-4 rounded-2xl bg-gradient-to-br from-blue-500/15 via-cyan-500/10 to-zinc-900 border border-blue-500/40 shadow-lg space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 flex-wrap mb-1">
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/20 text-sky-300 border border-blue-500/30">
-                      /info Command
-                    </span>
-                  </div>
-                  <h3 className="text-sm font-bold text-white break-words">{groupInfoTemplate.name}</h3>
-                </div>
-                <button
-                  onClick={() => {
-                    setEditingTemplate(groupInfoTemplate);
-                    setTemplateContent(groupInfoTemplate.content);
-                    setTemplateMediaType(groupInfoTemplate.mediaType || 'none');
-                    setTemplateMediaUrl(groupInfoTemplate.mediaUrl || '');
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-blue-500 hover:bg-blue-400 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-sm"
-                >
-                  <Edit2 className="w-3.5 h-3.5" />
-                  <span>Edit Group Info</span>
-                </button>
-              </div>
-
-              <div
-                data-no-tab-swipe="true"
-                onTouchStart={(e) => e.stopPropagation()}
-                onTouchEnd={(e) => e.stopPropagation()}
-                className="p-3 rounded-xl bg-zinc-950/80 border border-zinc-800 text-xs font-mono text-zinc-200 whitespace-pre-wrap break-words overflow-x-auto"
-              >
-                {groupInfoTemplate.content}
-              </div>
-
-              <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-zinc-400 pt-0.5">
-                <span className="text-zinc-500 font-medium">Placeholders:</span>
-                {(groupInfoTemplate.variables || ['chat_id', 'group_name', 'member_count', 'admins_list', 'admin_count']).map((v) => (
-                  <span key={v} className="bg-zinc-800 border border-zinc-700/60 px-1.5 py-0.5 rounded text-sky-300 font-mono">
-                    {`{${v}}`}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div className="text-xs font-semibold text-zinc-400 px-1 pt-2">
-          Other Bot Templates
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 items-start">
-          {(otherTemplates.length > 0 ? otherTemplates : Object.values(templates)).map((tpl) => (
-            <div
-              key={tpl.key}
-              className="glass-panel rounded-2xl p-4 border border-zinc-800/80 hover:border-zinc-700/80 transition-all space-y-2"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <h4 className="text-xs font-bold text-white break-words">{tpl.name}</h4>
-                </div>
-                <button
-                  onClick={() => {
-                    setEditingTemplate(tpl);
-                    setTemplateContent(tpl.content);
-                    setTemplateMediaType(tpl.mediaType || 'none');
-                    setTemplateMediaUrl(tpl.mediaUrl || '');
-                  }}
-                  className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-red-400 cursor-pointer shrink-0"
-                >
-                  <Edit2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              {/* Template Content Box */}
-              <div
-                data-no-tab-swipe="true"
-                onTouchStart={(e) => e.stopPropagation()}
-                onTouchEnd={(e) => e.stopPropagation()}
-                className="p-2.5 rounded-xl bg-zinc-900/90 border border-zinc-800 text-xs font-mono text-zinc-200 whitespace-pre-wrap break-words overflow-x-auto"
-              >
-                {tpl.content}
-              </div>
-
-              {/* Variables */}
-              {tpl.variables?.length > 0 && (
-                <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-zinc-400 pt-1">
-                  <span>Variables:</span>
-                  {tpl.variables.map((v) => (
-                    <span key={v} className="bg-zinc-800 px-1.5 py-0.5 rounded text-red-400 font-mono">
-                      {`{${v}}`}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+              );
+            })}
+          </div>
+        )}
 
         {renderTemplateEditModal()}
       </div>
@@ -6185,7 +6469,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 setBotSettings((prev: any) => ({ ...prev, groupWarningLimit: nextLimit }));
                 await savePartialBotSetting(
                   'warningLimit',
-                  { groupWarningLimit: nextLimit },
+                  { groupWarningLimit: nextLimit, groupWarningMode: botSettings.groupWarningMode || 'ban' },
                   `Warning limit set to ${nextLimit}`,
                   () => {
                     setBotSettings((prev: any) => ({ ...prev, groupWarningLimit: prevLimit }));
@@ -6198,6 +6482,40 @@ export const MoreTab: React.FC<MoreTabProps> = ({
               <Check className="w-3.5 h-3.5" />
               <span>{savingSection === 'warningLimit' ? 'Saving...' : 'Save Limit'}</span>
             </button>
+          </div>
+
+          {/* Max Warning Action Mode (/warningmode) */}
+          <div className="pt-2 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-zinc-300">Max Warnings Action (/warningmode):</span>
+            <div className="flex items-center gap-1.5">
+              {(['ban', 'mute', 'kick'] as const).map((modeOpt) => {
+                const active = (botSettings.groupWarningMode || 'ban') === modeOpt;
+                return (
+                  <button
+                    key={modeOpt}
+                    type="button"
+                    disabled={savingSection === 'warningLimit'}
+                    onClick={async () => {
+                      const prevMode = botSettings.groupWarningMode || 'ban';
+                      setBotSettings((prev: any) => ({ ...prev, groupWarningMode: modeOpt }));
+                      await savePartialBotSetting(
+                        'warningLimit',
+                        { groupWarningMode: modeOpt },
+                        `Warning mode set to ${modeOpt.toUpperCase()}`,
+                        () => setBotSettings((prev: any) => ({ ...prev, groupWarningMode: prevMode }))
+                      );
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase border cursor-pointer transition-colors disabled:opacity-50 ${
+                      active
+                        ? 'bg-orange-500 text-zinc-950 border-orange-400'
+                        : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-white'
+                    }`}
+                  >
+                    {modeOpt}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -9468,7 +9786,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 <Sparkles className="w-4 h-4 text-violet-400 shrink-0" />
                 <span>AI Management</span>
               </h2>
-              <p className="text-[11px] text-zinc-400">
+              <p className="hidden text-[11px] text-zinc-400">
                 Multi-provider failover, /ai session timeout &amp; custom AI instructions
               </p>
             </div>
@@ -9649,7 +9967,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                         {aiMemoryTotalRetained} retained · {aiConfigState.memoryRetentionDays || 7}d active
                       </span>
                     </div>
-                    <div className="text-[11px] text-zinc-400">
+                    <div className="hidden text-[11px] text-zinc-400">
                       Persists joins, file deliveries, /ai chats, admin logins &amp; actions in DATA_DIR across model switches and restarts. Older records auto-purge.
                     </div>
                   </div>
@@ -9794,10 +10112,10 @@ export const MoreTab: React.FC<MoreTabProps> = ({
             {/* Providers Toolbar */}
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
-                <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                <h3 className="hidden text-xs font-bold uppercase tracking-wider text-zinc-400">
                   Configured AI Keys &amp; Failover Order ({sortedProviders.length})
                 </h3>
-                <p className="text-[11px] text-zinc-500">
+                <p className="hidden text-[11px] text-zinc-500">
                   Confirmed &amp; enabled providers run in priority order with automatic failover on rate limits or errors.
                 </p>
               </div>
@@ -10070,7 +10388,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
               <div className="glass rounded-2xl p-8 border border-white/10 text-center space-y-2">
                 <Sparkles className="w-6 h-6 text-violet-300 mx-auto opacity-80" />
                 <div className="text-xs font-bold text-white">No AI Keys Configured Yet</div>
-                <div className="text-[11px] text-zinc-400">
+                <div className="hidden text-[11px] text-zinc-400">
                   Add one or more AI keys and confirm them to enable /ai mode with automatic failover.
                 </div>
               </div>

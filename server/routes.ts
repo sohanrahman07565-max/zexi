@@ -277,16 +277,25 @@ function requirePermission(permKey: keyof AdminUser['permissions']) {
 }
 
 // Build cookie options that work reliably on both HTTPS (TMA/VPS HTTPS/WebView) and HTTP localhost
-function getSessionCookieOptions(req: Request, maxAge: number = 12 * 60 * 60 * 1000) {
+function getSessionCookieOptions(req: Request, maxAge: number | null = 12 * 60 * 60 * 1000) {
   const forwardedProto = String(req.get('x-forwarded-proto') || '').toLowerCase();
   const isHttps = Boolean(req.secure || req.protocol === 'https' || forwardedProto.includes('https'));
-  return {
+  const opts: {
+    httpOnly: boolean;
+    secure: boolean;
+    sameSite: 'none' | 'lax';
+    path: string;
+    maxAge?: number;
+  } = {
     httpOnly: true,
     secure: isHttps,
     sameSite: (isHttps ? 'none' : 'lax') as 'none' | 'lax',
     path: '/',
-    maxAge
   };
+  if (typeof maxAge === 'number' && maxAge > 0) {
+    opts.maxAge = maxAge;
+  }
+  return opts;
 }
 
 // ============================================================================
@@ -448,7 +457,8 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
     const rawToken = await clonedAuth.storage.createSession(clonedAuth.adminUser.id, clonedAuth.adminUser.role, clonedAuth.clonedBot.id);
     const signedToken = signSessionToken(rawToken);
 
-    res.cookie('tg_admin_session', signedToken, getSessionCookieOptions(req));
+    const rememberSession = req.body?.remember !== false;
+    res.cookie('tg_admin_session', signedToken, getSessionCookieOptions(req, rememberSession ? 12 * 60 * 60 * 1000 : null));
 
     clonedAuth.adminUser.lastLoginAt = new Date().toISOString();
     await clonedAuth.storage.saveAdmin(clonedAuth.adminUser);
@@ -623,7 +633,8 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
   }
   const signedToken = signSessionToken(rawToken);
 
-  res.cookie('tg_admin_session', signedToken, getSessionCookieOptions(req));
+  const rememberSession = req.body?.remember !== false;
+  res.cookie('tg_admin_session', signedToken, getSessionCookieOptions(req, rememberSession ? 12 * 60 * 60 * 1000 : null));
 
   matchedAdmin.lastLoginAt = new Date().toISOString();
   await storage.saveAdmin(matchedAdmin);
@@ -3486,7 +3497,7 @@ apiRouter.get('/templates', authenticate, async (_req: Request, res: Response) =
 // PUT /api/templates/:key
 apiRouter.put('/templates/:key', authenticate, requirePermission('messages_edit'), async (req: Request, res: Response) => {
   const key = req.params.key;
-  const { content, mediaType, mediaUrl, buttons } = req.body;
+  const { content, mediaType, mediaUrl, buttons, syncToClones } = req.body;
   if (typeof content !== 'string') {
     return res.status(400).json({ error: 'Template content must be a string' });
   }
@@ -3512,15 +3523,47 @@ apiRouter.put('/templates/:key', authenticate, requirePermission('messages_edit'
     ...(normalizedMediaUrl !== undefined ? { mediaUrl: normalizedMediaUrl } : {}),
     buttons: safeButtons
   });
+  let syncedClones = 0;
+  if (syncToClones !== false && storage.botId === 'main') {
+    syncedClones = await storage.syncTemplatesToClonedBots(key).catch(() => 0);
+  }
   const updated = await storage.getTemplate(key);
-  return res.json({ success: true, template: updated });
+  return res.json({ success: true, template: updated, syncedClones });
 });
 
-// POST /api/templates/reset
-apiRouter.put('/templates-reset', authenticate, requirePermission('messages_edit'), async (_req: Request, res: Response) => {
+// PUT /api/templates/:key/reset
+apiRouter.put('/templates/:key/reset', authenticate, requirePermission('messages_edit'), async (req: Request, res: Response) => {
+  const key = req.params.key;
+  const syncToClones = req.body?.syncToClones;
+  const reset = await storage.resetTemplate(key);
+  if (!reset) {
+    return res.status(404).json({ error: 'Default template not found for key' });
+  }
+  let syncedClones = 0;
+  if (syncToClones !== false && storage.botId === 'main') {
+    syncedClones = await storage.syncTemplatesToClonedBots(key).catch(() => 0);
+  }
+  return res.json({ success: true, template: reset, syncedClones });
+});
+
+// POST /api/templates/sync-clones
+apiRouter.post('/templates/sync-clones', authenticate, requirePermission('messages_edit'), async (_req: Request, res: Response) => {
+  if (storage.botId !== 'main') {
+    return res.status(400).json({ error: 'Template clone sync is only available from the main bot panel' });
+  }
+  const syncedClones = await storage.syncTemplatesToClonedBots();
+  return res.json({ success: true, syncedClones });
+});
+
+// PUT /api/templates-reset
+apiRouter.put('/templates-reset', authenticate, requirePermission('messages_edit'), async (req: Request, res: Response) => {
   await storage.resetTemplates();
+  let syncedClones = 0;
+  if (req.body?.syncToClones !== false && storage.botId === 'main') {
+    syncedClones = await storage.syncTemplatesToClonedBots().catch(() => 0);
+  }
   const all = await storage.getTemplates();
-  return res.json({ success: true, templates: all });
+  return res.json({ success: true, templates: all, syncedClones });
 });
 
 // ============================================================================

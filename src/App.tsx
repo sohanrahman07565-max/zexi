@@ -42,7 +42,9 @@ function resolveBotDisplayName(info: any, fallbackUsername?: string): string {
 export default function App() {
   const [currentUser, setCurrentUser] = useState<AdminUser | null>(null);
   const [sessionBotId, setSessionBotId] = useState<string>('main');
+  const [authChecked, setAuthChecked] = useState(false);
   const [showSplash, setShowSplash] = useState(true);
+  const [splashSwitched, setSplashSwitched] = useState(false);
   const [currentTab, setCurrentTab] = useState('dashboard');
   const [isBotSwitcherOpen, setIsBotSwitcherOpen] = useState(false);
   const { theme, cycleTheme } = useTheme();
@@ -180,6 +182,8 @@ export default function App() {
       }
     } catch (err) {
       console.error('Failed to initialize session:', err);
+    } finally {
+      setAuthChecked(true);
     }
   };
 
@@ -246,17 +250,17 @@ export default function App() {
     }
   }, [design?.primaryColor]);
 
-  // Apply app-theme-shell class on body when authenticated so portal modals inherit 3-theme styles
+  // Apply app-theme-shell class on body when online so login, panel, and portal modals inherit 3-theme styles
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    if (currentUser && isOnline && !showSplash) {
+    if (isOnline) {
       document.body.classList.add('app-theme-shell');
       return () => {
         document.body.classList.remove('app-theme-shell');
       };
     }
     document.body.classList.remove('app-theme-shell');
-  }, [currentUser, isOnline, showSplash]);
+  }, [isOnline]);
 
   const handleNavigate = useCallback((tab: string) => {
     setCurrentTab(tab);
@@ -389,7 +393,12 @@ export default function App() {
     fetchBotStatus();
   }, [fetchBotStatus]);
 
+  const handleSplashSwitch = useCallback(() => {
+    setSplashSwitched(true);
+  }, []);
+
   const handleSplashComplete = useCallback(() => {
+    setSplashSwitched(true);
     setShowSplash(false);
   }, []);
 
@@ -404,31 +413,33 @@ export default function App() {
     );
   }
 
-  // Dynamic Splash / Loading Screen on app launch
-  if (showSplash) {
-    return (
-      <SplashScreen
-        onComplete={handleSplashComplete}
-        logoSymbol={design.loginLogoSymbol || '惡'}
-        logoUrl={(!design.loginLogoUrl || design.loginLogoUrl.includes('4fae5ca52db64590') || design.loginLogoUrl.includes('df6c9e167caf42c6')) ? DEFAULT_LOGO_URL : design.loginLogoUrl}
-        title={design.loginTitle || 'ADMIN PANEL'}
-        accentColor={design.loginAccentColor || '#ef4444'}
-      />
-    );
-  }
+  const splashOverlay = showSplash ? (
+    <SplashScreen
+      onSwitch={handleSplashSwitch}
+      onComplete={handleSplashComplete}
+      logoSymbol={design.loginLogoSymbol || '惡'}
+      logoUrl={(!design.loginLogoUrl || design.loginLogoUrl.includes('4fae5ca52db64590') || design.loginLogoUrl.includes('df6c9e167caf42c6')) ? DEFAULT_LOGO_URL : design.loginLogoUrl}
+      title={design.loginTitle || 'ADMIN PANEL'}
+      accentColor={design.loginAccentColor || '#ef4444'}
+    />
+  ) : null;
 
-  // If unauthenticated -> Render Main Login Screen
+  // If unauthenticated -> Render Theme-Synced Login Screen (underneath splash until T_SWITCH crossfade)
   if (!currentUser) {
     return (
-      <div className="relative min-h-[100dvh] w-full bg-[#07060f] text-white overflow-x-clip overflow-y-auto selection:bg-pink-500 selection:text-white">
-        <LoginScreen
-          design={design}
-          onSuccess={(admin) => {
-            setSessionBotId(admin.botId || api.getActiveBotId() || 'main');
-            setCurrentUser(admin);
-            refreshAllData();
-          }}
-        />
+      <div className="app-theme-shell relative min-h-[100dvh] w-full bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-x-clip overflow-y-auto">
+        {authChecked && (
+          <LoginScreen
+            design={design}
+            isActive={!showSplash || splashSwitched}
+            onSuccess={(admin) => {
+              setSessionBotId(admin.botId || api.getActiveBotId() || 'main');
+              setCurrentUser(admin);
+              refreshAllData();
+            }}
+          />
+        )}
+        {splashOverlay}
         <ToastContainer />
       </div>
     );
@@ -437,6 +448,7 @@ export default function App() {
   // Authenticated Lightweight 3-Theme Responsive Admin Panel
   return (
     <div className="app-theme-shell relative min-h-[100dvh] w-full bg-[var(--bg-canvas)] text-[var(--text-primary)] selection:bg-indigo-500 selection:text-white flex justify-center md:block overflow-x-clip">
+      {splashOverlay}
       {/* Static Website Gradient Canvas */}
       <div className="aurora" aria-hidden="true" />
 
