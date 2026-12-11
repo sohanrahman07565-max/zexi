@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { 
-  AdminUser, MessageTemplate, TemplateCategory, BotSettings, ModerationDurationPreset, UserReportRecord, FraudKeywordRule, JoinRequestRecord, AllowedChatEntry, KeyPoolRecord, KeyPoolMode, KeyGeneratorCharType, GuestAccountRecord, InlineButtonConfig, InlineButtonActionType, InlineButtonStyle, InlineButtonPlacement, AIProviderType, AIProviderClientConfig, AIConfigResponse, AIInstructionRule, AIMemoryCategory, AIMemoryEntry, BotUserRecord, api 
+  AdminUser, MessageTemplate, TemplateCategory, BotSettings, ModerationDurationPreset, UserReportRecord, FraudKeywordRule, JoinRequestRecord, AllowedChatEntry, KeyPoolRecord, KeyPoolMode, KeyGeneratorCharType, GuestAccountRecord, InlineButtonConfig, InlineButtonActionType, InlineButtonStyle, InlineButtonPlacement, AIProviderType, AIProviderClientConfig, AIConfigResponse, AIInstructionRule, AIMemoryCategory, AIMemoryEntry, BotUserRecord, BotDocsSnapshot, api, getActiveBotId 
 } from '../lib/api';
 import { toast } from '../lib/toast';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
@@ -11,7 +11,7 @@ import {
   Megaphone, Image as ImageIcon, Video as VideoIcon, Music, Mic, Pin, Paperclip, Loader2, Radio,
   Flag, Ban, CheckCircle, ShieldAlert, ExternalLink, ShieldCheck,
   Copy, Upload, Bot, VolumeX, Play, Square, RotateCcw, Key, Link2, UserPlus,
-  MousePointerClick, Lock, Search, ArrowUp, ArrowDown, Cpu, Database
+  MousePointerClick, Lock, Search, ArrowUp, ArrowDown, Cpu, Database, BookOpen, History
 } from 'lucide-react';
 import { EmojiStore } from './EmojiStore';
 
@@ -42,7 +42,7 @@ interface MoreTabProps {
   onOpenBotSwitcher?: () => void;
 }
 
-type MoreSubView = 'menu' | 'templates' | 'inline_buttons' | 'admins' | 'settings' | 'sub_force' | 'group_management' | 'webhook' | 'broadcast' | 'emoji' | 'reports' | 'fraud' | 'whitelist' | 'key_generator' | 'guest_accounts' | 'ai_management';
+type MoreSubView = 'menu' | 'templates' | 'inline_buttons' | 'admins' | 'settings' | 'sub_force' | 'group_management' | 'webhook' | 'broadcast' | 'emoji' | 'reports' | 'fraud' | 'whitelist' | 'key_generator' | 'guest_accounts' | 'ai_management' | 'bot_docs';
 
 export const MoreTab: React.FC<MoreTabProps> = ({
   currentUser,
@@ -87,7 +87,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   const [broadcastResult, setBroadcastResult] = useState<{
     type: 'success' | 'error';
     text: string;
-    details?: { total: number; sent: number; failed: number };
+    details?: { total: number; sent: number; failed: number; timedOut?: boolean; cancelled?: number; durationMs?: number };
   } | null>(null);
 
   // Reports state
@@ -219,6 +219,13 @@ export const MoreTab: React.FC<MoreTabProps> = ({
   const [aiSttEndpointDraft, setAiSttEndpointDraft] = useState<string>('');
   const [aiSttKeyDraft, setAiSttKeyDraft] = useState<string>('');
   const [aiSttModelDraft, setAiSttModelDraft] = useState<string>('whisper-1');
+  const [activeAiOptionPanel, setActiveAiOptionPanel] = useState<'idle' | 'memory' | 'retention' | 'voice' | null>(null);
+
+  // Bot System Documentation (/docs & /doc) state
+  const [botDocsSnapshot, setBotDocsSnapshot] = useState<BotDocsSnapshot | null>(null);
+  const [botDocsDraft, setBotDocsDraft] = useState<string>('');
+  const [botDocsLoading, setBotDocsLoading] = useState<boolean>(false);
+  const [botDocsSaving, setBotDocsSaving] = useState<boolean>(false);
 
 
 
@@ -762,6 +769,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
       if (subView === 'ai_management') {
         loadAIMemory();
       }
+    } else if (subView === 'bot_docs') {
+      loadBotDocs();
     }
     // Refresh user count & list only on menu or broadcast view
     if (subView === 'menu' || subView === 'broadcast') {
@@ -811,6 +820,40 @@ export const MoreTab: React.FC<MoreTabProps> = ({
     'qwen/qwen3.7-max:free',
     'qwen/qwen3.7-flash:free'
   ];
+
+  const loadBotDocs = async () => {
+    setBotDocsLoading(true);
+    try {
+      const res = await api.getBotDocs();
+      setBotDocsSnapshot(res.docs);
+      setBotDocsDraft(res.docs?.customNotes || '');
+    } catch (err: any) {
+      if (subView === 'bot_docs') {
+        toast.error(err?.message || 'Failed to load bot system documentation');
+      }
+    } finally {
+      setBotDocsLoading(false);
+    }
+  };
+
+  const handleSaveBotDocs = async (overrideNotes?: string) => {
+    const nextNotes = overrideNotes !== undefined ? overrideNotes : botDocsDraft;
+    setBotDocsSaving(true);
+    try {
+      const res = await api.updateBotDocs(nextNotes);
+      setBotDocsSnapshot(res.docs);
+      setBotDocsDraft(res.docs?.customNotes || '');
+      toast.success(
+        res.docs?.customNotes
+          ? 'Bot System Documentation saved & synced with AI Agent.'
+          : 'Cleared custom documentation notes.'
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to save bot documentation');
+    } finally {
+      setBotDocsSaving(false);
+    }
+  };
 
   const loadAIMemory = async (
     categoryOverride?: AIMemoryCategory | 'all',
@@ -887,7 +930,10 @@ export const MoreTab: React.FC<MoreTabProps> = ({
       };
       const res = await api.updateAIConfig(payload);
       if (res?.config) {
-        setAiConfigState(res.config);
+        setAiConfigState((prev) => ({
+          ...res.config,
+          inheritedFromMain: res.config.inheritedFromMain ?? prev.inheritedFromMain
+        }));
         setAiPromptDraft(res.config.systemPrompt || '');
         setAiInstructions(Array.isArray(res.config.instructions) ? res.config.instructions : []);
         setAiIdleMinutesInput(Math.max(1, Math.min(120, Number(res.config.idleTimeoutMinutes) || 3)));
@@ -928,7 +974,16 @@ export const MoreTab: React.FC<MoreTabProps> = ({
     setAiFormPriority(nextPriority);
     setAiFormConfirmImmediately(true);
     setAiActionFeedback(null);
+    setActiveAiOptionPanel(null);
     setShowAIProviderForm(true);
+  };
+
+  const handleToggleAddAIProviderIcon = () => {
+    if (showAIProviderForm && !editingAIProviderId) {
+      setShowAIProviderForm(false);
+      return;
+    }
+    handleOpenAddAIProvider();
   };
 
   const handleStartEditAIProvider = (p: AIProviderClientConfig) => {
@@ -942,6 +997,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
     setAiFormPriority(Number(p.priority) || 1);
     setAiFormConfirmImmediately(Boolean(p.confirmed));
     setAiActionFeedback(null);
+    setActiveAiOptionPanel(null);
     setShowAIProviderForm(true);
   };
 
@@ -3167,7 +3223,14 @@ export const MoreTab: React.FC<MoreTabProps> = ({
       setBroadcastResult({
         type: 'success',
         text: res.message,
-        details: { total: res.total, sent: res.sent, failed: res.failed }
+        details: {
+          total: res.total,
+          sent: res.sent,
+          failed: res.failed,
+          timedOut: res.timedOut,
+          cancelled: res.cancelled,
+          durationMs: res.durationMs
+        }
       });
     } catch (err: any) {
       setBroadcastResult({
@@ -3701,6 +3764,25 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                   >
                     {(aiConfigState.providers || []).filter((p) => p.enabled && p.confirmed && p.hasKey).length} Active
                   </span>
+                </div>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-white/50 shrink-0" />
+          </button>
+
+          {/* System Docs (/docs & /doc) */}
+          <button
+            onClick={() => setSubView('bot_docs')}
+            className="more-menu-item tap w-full p-3.5 sm:p-4 flex items-center justify-between gap-2.5 hover:bg-white/[0.06] text-left transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="lg-tile shrink-0" style={{ background: 'color-mix(in srgb, #0ea5e9 24%, rgba(255,255,255,.06))' }}>
+                <BookOpen className="w-4 h-4 text-sky-300" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
+                  <span>System Docs</span>
+                  <span className="text-[10px] font-mono text-zinc-400">/docs · /doc</span>
                 </div>
               </div>
             </div>
@@ -7185,6 +7267,11 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                   <span className={broadcastResult.details.failed > 0 ? 'text-rose-400' : 'text-zinc-400'}>
                     Failed: <b>{broadcastResult.details.failed}</b>
                   </span>
+                  {broadcastResult.details.timedOut && (
+                    <span className="text-amber-400">
+                      Cancelled (60s timeout): <b>{broadcastResult.details.cancelled ?? 0}</b>
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -9808,30 +9895,30 @@ export const MoreTab: React.FC<MoreTabProps> = ({
 
         {/* Sub-Tabs + Master Switch */}
         <div className="glass rounded-2xl p-3 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-zinc-950/80 border border-white/10 w-fit flex-wrap">
+          <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-950/80 border border-white/10 w-full sm:w-fit">
             <button
               type="button"
               onClick={() => setAiSubTab('providers')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              className={`px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 aiSubTab === 'providers'
                   ? 'bg-violet-500 text-white'
                   : 'text-zinc-400 hover:text-white'
               }`}
             >
-              <Cpu className="w-3.5 h-3.5" />
-              <span>All AI Management</span>
+              <Cpu className="w-3.5 h-3.5 shrink-0" />
+              <span>AI Config</span>
             </button>
             <button
               type="button"
               onClick={() => setAiSubTab('prompt')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              className={`px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 aiSubTab === 'prompt'
                   ? 'bg-violet-500 text-white'
                   : 'text-zinc-400 hover:text-white'
               }`}
             >
-              <Bot className="w-3.5 h-3.5" />
-              <span>AI Instruction / AI Prompt</span>
+              <Bot className="w-3.5 h-3.5 shrink-0" />
+              <span>AI Prompt</span>
             </button>
             <button
               type="button"
@@ -9839,22 +9926,26 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 setAiSubTab('memory');
                 loadAIMemory();
               }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              className={`px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 aiSubTab === 'memory'
                   ? 'bg-violet-500 text-white'
                   : 'text-zinc-400 hover:text-white'
               }`}
             >
-              <Database className="w-3.5 h-3.5" />
-              <span>AI Memory ({aiMemoryTotalRetained})</span>
+              <Database className="w-3.5 h-3.5 shrink-0" />
+              <span>AI Memory</span>
             </button>
           </div>
 
-          <div className="flex items-center justify-between sm:justify-end gap-3">
-            <div className="text-right">
+          <div className="flex items-center justify-between sm:justify-end gap-3 pt-1 sm:pt-0 border-t border-white/10 sm:border-t-0">
+            <div className="text-left sm:text-right">
               <div className="text-xs font-bold text-white">AI Agent (/ai)</div>
-              <div className="text-[10px] text-zinc-400">
-                {activeReadyCount} confirmed {activeReadyCount === 1 ? 'key' : 'keys'} ready
+              <div className="text-[11px] text-zinc-400 tabular-nums">
+                {activeReadyCount > 0
+                  ? `${activeReadyCount} confirmed ${activeReadyCount === 1 ? 'key' : 'keys'} ready`
+                  : aiConfigState.inheritedFromMain?.count
+                  ? `${aiConfigState.inheritedFromMain.count} inherited from Main Bot`
+                  : '0 confirmed keys ready'}
               </div>
             </div>
             <label className="relative inline-flex items-center cursor-pointer shrink-0">
@@ -9896,236 +9987,752 @@ export const MoreTab: React.FC<MoreTabProps> = ({
 
         {aiSubTab === 'providers' ? (
           <div className="space-y-4">
-            {/* Idle Auto-Off Card */}
-            <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-start gap-2.5">
-                  <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-400/25 shrink-0">
-                    <Clock className="w-4 h-4 text-amber-300" />
+            {/* Clone Bot Inherited Main AI Providers Banner */}
+            {aiConfigState.inheritedFromMain &&
+              aiConfigState.inheritedFromMain.count > 0 &&
+              activeReadyCount === 0 && (
+                <div className="glass rounded-2xl p-3.5 border border-sky-400/30 bg-sky-500/[0.06] flex items-start gap-2.5">
+                  <div className="p-2 rounded-xl bg-sky-500/15 border border-sky-400/25 shrink-0">
+                    <Bot className="w-4 h-4 text-sky-300" />
                   </div>
-                  <div>
-                    <div className="text-xs font-bold text-white">Idle Auto-Off Timeout</div>
-                    <div className="text-[11px] text-zinc-400">
-                      Automatically turns off a user&apos;s /ai session after inactivity. Users send /ai again to re-enable.
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs font-bold text-white">
+                      Using {aiConfigState.inheritedFromMain.count} Inherited Main Bot AI{' '}
+                      {aiConfigState.inheritedFromMain.count === 1 ? 'Provider' : 'Providers'}
                     </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                  {[1, 2, 3, 5, 10].map((mins) => (
-                    <button
-                      key={mins}
-                      type="button"
-                      onClick={() => setAiIdleMinutesInput(mins)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border cursor-pointer ${
-                        aiIdleMinutesInput === mins
-                          ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
-                          : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
-                      }`}
-                    >
-                      {mins}m
-                    </button>
-                  ))}
-                  <input
-                    type="number"
-                    min={1}
-                    max={120}
-                    value={aiIdleMinutesInput}
-                    onChange={(e) =>
-                      setAiIdleMinutesInput(Math.max(1, Math.min(120, Number(e.target.value) || 1)))
-                    }
-                    className="w-16 px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-white text-center focus:outline-none focus:border-violet-400"
-                  />
-                  <button
-                    type="button"
-                    disabled={aiSaving}
-                    onClick={() =>
-                      saveAIConfigPayload(
-                        { idleTimeoutMinutes: aiIdleMinutesInput },
-                        `Idle auto-off set to ${aiIdleMinutesInput} min`
-                      )
-                    }
-                    className="px-3 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-                  >
-                    Save
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* AI Memory Time Card (DATA_DIR Persistent Retention) */}
-            <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-start gap-2.5">
-                  <div className="p-2 rounded-xl bg-emerald-500/15 border border-emerald-400/25 shrink-0">
-                    <Database className="w-4 h-4 text-emerald-300" />
-                  </div>
-                  <div>
-                    <div className="text-xs font-bold text-white flex items-center gap-2 flex-wrap">
-                      <span>AI Memory Time</span>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
-                        {aiMemoryTotalRetained} retained · {aiConfigState.memoryRetentionDays || 7}d active
+                    <div className="text-[11px] text-zinc-400 leading-relaxed">
+                      This Clone Bot has no local keys yet and safely falls back to the Main Bot&apos;s confirmed pool:{' '}
+                      <span className="font-mono text-sky-300">
+                        {aiConfigState.inheritedFromMain.providers
+                          .map((p) => `${p.name} (${p.provider}/${p.model})`)
+                          .join(', ')}
                       </span>
                     </div>
-                    <div className="hidden text-[11px] text-zinc-400">
-                      Persists joins, file deliveries, /ai chats, admin logins &amp; actions in DATA_DIR across model switches and restarts. Older records auto-purge.
+                  </div>
+                </div>
+              )}
+
+            {/* Single-Row 5-Icon Quick Settings Bar (Idle Timeout, Memory Time, Memory Retention, Voice Bridge, Add AI API) */}
+            <div className="space-y-3">
+              <div className="glass rounded-2xl px-3 sm:px-4 py-2.5 border border-white/10 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAIProviderForm(false);
+                    setEditingAIProviderId(null);
+                    setActiveAiOptionPanel((prev) => (prev === 'idle' ? null : 'idle'));
+                  }}
+                  title="Idle Auto-Off Timeout"
+                  aria-label="Idle Auto-Off Timeout"
+                  aria-expanded={activeAiOptionPanel === 'idle'}
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
+                    activeAiOptionPanel === 'idle'
+                      ? 'bg-amber-500/20 border-amber-400/45 text-amber-300 shadow-sm'
+                      : 'bg-zinc-900/80 border-zinc-800 text-amber-300/80 hover:text-amber-300 hover:border-amber-400/30'
+                  }`}
+                >
+                  <Clock className="w-4.5 h-4.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAIProviderForm(false);
+                    setEditingAIProviderId(null);
+                    setActiveAiOptionPanel((prev) => (prev === 'memory' ? null : 'memory'));
+                  }}
+                  title="AI Memory Time"
+                  aria-label="AI Memory Time"
+                  aria-expanded={activeAiOptionPanel === 'memory'}
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
+                    activeAiOptionPanel === 'memory'
+                      ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-300 shadow-sm'
+                      : 'bg-zinc-900/80 border-zinc-800 text-emerald-300/80 hover:text-emerald-300 hover:border-emerald-400/30'
+                  }`}
+                >
+                  <Database className="w-4.5 h-4.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAIProviderForm(false);
+                    setEditingAIProviderId(null);
+                    setActiveAiOptionPanel((prev) => {
+                      const next = prev === 'retention' ? null : 'retention';
+                      if (next === 'retention') {
+                        void loadAIMemory();
+                      }
+                      return next;
+                    });
+                  }}
+                  title="AI Memory Time Retention"
+                  aria-label="AI Memory Time Retention"
+                  aria-expanded={activeAiOptionPanel === 'retention'}
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
+                    activeAiOptionPanel === 'retention'
+                      ? 'bg-teal-500/20 border-teal-400/45 text-teal-300 shadow-sm'
+                      : 'bg-zinc-900/80 border-zinc-800 text-teal-300/80 hover:text-teal-300 hover:border-teal-400/30'
+                  }`}
+                >
+                  <History className="w-4.5 h-4.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAIProviderForm(false);
+                    setEditingAIProviderId(null);
+                    setActiveAiOptionPanel((prev) => (prev === 'voice' ? null : 'voice'));
+                  }}
+                  title="Voice & Audio Transcription Bridge"
+                  aria-label="Voice & Audio Transcription Bridge"
+                  aria-expanded={activeAiOptionPanel === 'voice'}
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
+                    activeAiOptionPanel === 'voice'
+                      ? 'bg-sky-500/20 border-sky-400/45 text-sky-300 shadow-sm'
+                      : 'bg-zinc-900/80 border-zinc-800 text-sky-300/80 hover:text-sky-300 hover:border-sky-400/30'
+                  }`}
+                >
+                  <Mic className="w-4.5 h-4.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleAddAIProviderIcon}
+                  title="Add AI API / Key"
+                  aria-label="Add AI API / Key"
+                  aria-expanded={showAIProviderForm}
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
+                    showAIProviderForm
+                      ? 'bg-violet-500/20 border-violet-400/45 text-violet-300 shadow-sm'
+                      : 'bg-zinc-900/80 border-zinc-800 text-violet-300/80 hover:text-violet-300 hover:border-violet-400/30'
+                  }`}
+                >
+                  <Key className="w-4.5 h-4.5" />
+                </button>
+              </div>
+
+              {activeAiOptionPanel === 'idle' && (
+                <div className="glass rounded-2xl p-4 border border-amber-400/25 flex flex-col justify-between gap-3 animate-tab-fade-in">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5">
+                      <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-400/25 shrink-0">
+                        <Clock className="w-4 h-4 text-amber-300" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white">Idle Auto-Off Timeout</div>
+                        <div className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
+                          Auto-closes inactive /ai sessions. Users send /ai again to resume.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveAiOptionPanel(null)}
+                      aria-label="Close Idle Auto-Off Timeout"
+                      className="text-zinc-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-white/10">
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {[1, 2, 3, 5, 10].map((mins) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          onClick={() => setAiIdleMinutesInput(mins)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border whitespace-nowrap cursor-pointer ${
+                            aiIdleMinutesInput === mins
+                              ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          {mins}m
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <input
+                        type="number"
+                        min={1}
+                        max={120}
+                        value={aiIdleMinutesInput}
+                        onChange={(e) =>
+                          setAiIdleMinutesInput(Math.max(1, Math.min(120, Number(e.target.value) || 1)))
+                        }
+                        className="w-14 px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono tabular-nums text-white text-center focus:outline-none focus:border-violet-400"
+                      />
+                      <button
+                        type="button"
+                        disabled={aiSaving}
+                        onClick={() =>
+                          saveAIConfigPayload(
+                            { idleTimeoutMinutes: aiIdleMinutesInput },
+                            `Idle auto-off set to ${aiIdleMinutesInput} min`
+                          )
+                        }
+                        className="px-3 py-1 rounded-lg bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      >
+                        Save
+                      </button>
                     </div>
                   </div>
                 </div>
+              )}
 
-                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                  <button
-                    type="button"
-                    aria-label="Decrease AI Memory Time"
-                    onClick={() => setAiMemoryDaysInput((prev) => Math.max(1, prev - 1))}
-                    className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
-                  >
-                    <Minus className="w-3.5 h-3.5" />
-                  </button>
-                  <input
-                    type="number"
-                    min={1}
-                    max={3650}
-                    value={aiMemoryDaysInput}
-                    onChange={(e) =>
-                      setAiMemoryDaysInput(Math.max(1, Math.min(3650, Number(e.target.value) || 1)))
-                    }
-                    className="w-16 px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-white text-center focus:outline-none focus:border-violet-400"
-                  />
-                  <span className="text-[11px] text-zinc-400 mr-1">days</span>
-                  <button
-                    type="button"
-                    aria-label="Increase AI Memory Time"
-                    onClick={() => setAiMemoryDaysInput((prev) => Math.min(3650, prev + 1))}
-                    className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={aiSaving}
-                    onClick={() =>
-                      saveAIConfigPayload(
-                        { memoryRetentionDays: aiMemoryDaysInput },
-                        `AI Memory Time saved (${aiMemoryDaysInput} day${aiMemoryDaysInput === 1 ? '' : 's'})`
-                      )
-                    }
-                    className="px-3 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-                  >
-                    Save
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAiSubTab('memory');
-                      loadAIMemory();
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-semibold cursor-pointer"
-                  >
-                    Logs
-                  </button>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {[1, 3, 7, 14, 30, 90].map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => setAiMemoryDaysInput(d)}
-                    className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold border cursor-pointer ${
-                      aiMemoryDaysInput === d
-                        ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
-                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    {d}d
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Optional Voice / Speech-to-Text Bridge Card */}
-            <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
-              <div className="flex items-start justify-between gap-2 flex-wrap">
-                <div className="flex items-start gap-2.5">
-                  <div className="p-2 rounded-xl bg-sky-500/15 border border-sky-400/25 shrink-0">
-                    <Mic className="w-4 h-4 text-sky-300" />
+              {activeAiOptionPanel === 'memory' && (
+                <div className="glass rounded-2xl p-4 border border-emerald-400/25 flex flex-col justify-between gap-3 animate-tab-fade-in">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="p-2 rounded-xl bg-emerald-500/15 border border-emerald-400/25 shrink-0">
+                        <Database className="w-4 h-4 text-emerald-300" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white">AI Memory Time</div>
+                        <div className="text-[11px] text-zinc-400 font-mono tabular-nums mt-0.5">
+                          {aiMemoryTotalRetained} retained · {aiConfigState.memoryRetentionDays || 7}d active
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAiSubTab('memory');
+                          loadAIMemory();
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                      >
+                        View Logs
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveAiOptionPanel(null)}
+                        aria-label="Close AI Memory Time"
+                        className="text-zinc-400 hover:text-white cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
-                  <div>
-                    <div className="text-xs font-bold text-white">Voice &amp; Audio Transcription Bridge</div>
-                    <div className="text-[11px] text-zinc-400">
-                      Automatically transcribes /ai voice/audio messages via configured Whisper/STT endpoint, Groq, OpenAI, or Gemini keys.
+
+                  <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-white/10">
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {[1, 3, 7, 14, 30, 90].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => setAiMemoryDaysInput(d)}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold border whitespace-nowrap cursor-pointer ${
+                            aiMemoryDaysInput === d
+                              ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          {d}d
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        aria-label="Decrease AI Memory Time"
+                        onClick={() => setAiMemoryDaysInput((prev) => Math.max(1, prev - 1))}
+                        className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <input
+                        type="number"
+                        min={1}
+                        max={3650}
+                        value={aiMemoryDaysInput}
+                        onChange={(e) =>
+                          setAiMemoryDaysInput(Math.max(1, Math.min(3650, Number(e.target.value) || 1)))
+                        }
+                        className="w-14 px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono tabular-nums text-white text-center focus:outline-none focus:border-violet-400"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Increase AI Memory Time"
+                        onClick={() => setAiMemoryDaysInput((prev) => Math.min(3650, prev + 1))}
+                        className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={aiSaving}
+                        onClick={() =>
+                          saveAIConfigPayload(
+                            { memoryRetentionDays: aiMemoryDaysInput },
+                            `AI Memory Time saved (${aiMemoryDaysInput} day${aiMemoryDaysInput === 1 ? '' : 's'})`
+                          )
+                        }
+                        className="px-3 py-1 rounded-lg bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      >
+                        Save
+                      </button>
                     </div>
                   </div>
                 </div>
-                {aiConfigState.hasSttKey && (
-                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/25 text-[10px] font-mono text-emerald-300">
-                    Key: {aiConfigState.sttApiKeyMasked || '••••'}
-                  </span>
-                )}
-              </div>
+              )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <input
-                  type="url"
-                  value={aiSttEndpointDraft}
-                  onChange={(e) => setAiSttEndpointDraft(e.target.value)}
-                  placeholder="Optional HTTPS STT URL (e.g. .../v1/audio/transcriptions)"
-                  className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-sky-400"
-                />
-                <input
-                  type="password"
-                  value={aiSttKeyDraft}
-                  onChange={(e) => setAiSttKeyDraft(e.target.value)}
-                  placeholder={aiConfigState.hasSttKey ? 'Leave blank to keep STT key' : 'Optional STT API Key'}
-                  className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-sky-400"
-                />
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={aiSttModelDraft}
-                    onChange={(e) => setAiSttModelDraft(e.target.value)}
-                    placeholder="whisper-1"
-                    className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-sky-400"
-                  />
-                  <button
-                    type="button"
-                    disabled={aiSaving}
-                    onClick={() =>
-                      saveAIConfigPayload(
-                        {
-                          sttEndpoint: aiSttEndpointDraft.trim(),
-                          sttModel: aiSttModelDraft.trim() || 'whisper-1',
-                          ...(aiSttKeyDraft.trim() ? { sttApiKey: aiSttKeyDraft.trim() } : {})
-                        },
-                        'Voice transcription settings saved'
-                      )
-                    }
-                    className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-zinc-950 text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
-                  >
-                    Save
-                  </button>
+              {activeAiOptionPanel === 'voice' && (
+                <div className="glass rounded-2xl p-4 border border-sky-400/25 space-y-3 animate-tab-fade-in">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="p-2 rounded-xl bg-sky-500/15 border border-sky-400/25 shrink-0">
+                        <Mic className="w-4 h-4 text-sky-300" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white flex items-center gap-2 flex-wrap">
+                          <span>Voice &amp; Audio Transcription Bridge</span>
+                          {aiConfigState.hasSttKey && (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/25 text-[10px] font-mono text-emerald-300">
+                              Key: {aiConfigState.sttApiKeyMasked || '••••'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-zinc-400 mt-0.5">
+                          Automatically transcribes /ai voice/audio messages via configured Whisper/STT endpoint, Groq, OpenAI, or Gemini keys.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveAiOptionPanel(null)}
+                      aria-label="Close Voice Transcription Bridge"
+                      className="text-zinc-400 hover:text-white cursor-pointer shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <input
+                      type="url"
+                      value={aiSttEndpointDraft}
+                      onChange={(e) => setAiSttEndpointDraft(e.target.value)}
+                      placeholder="Optional HTTPS STT URL (e.g. .../v1/audio/transcriptions)"
+                      className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-sky-400"
+                    />
+                    <input
+                      type="password"
+                      value={aiSttKeyDraft}
+                      onChange={(e) => setAiSttKeyDraft(e.target.value)}
+                      placeholder={aiConfigState.hasSttKey ? 'Leave blank to keep STT key' : 'Optional STT API Key'}
+                      className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-sky-400"
+                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={aiSttModelDraft}
+                        onChange={(e) => setAiSttModelDraft(e.target.value)}
+                        placeholder="whisper-1"
+                        className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-sky-400"
+                      />
+                      <button
+                        type="button"
+                        disabled={aiSaving}
+                        onClick={() =>
+                          saveAIConfigPayload(
+                            {
+                              sttEndpoint: aiSttEndpointDraft.trim(),
+                              sttModel: aiSttModelDraft.trim() || 'whisper-1',
+                              ...(aiSttKeyDraft.trim() ? { sttApiKey: aiSttKeyDraft.trim() } : {})
+                            },
+                            'Voice transcription settings saved'
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-zinc-950 text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {activeAiOptionPanel === 'retention' && (
+                <div className="glass rounded-2xl p-4 border border-teal-400/25 space-y-3 animate-tab-fade-in">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="p-2 rounded-xl bg-teal-500/15 border border-teal-400/25 shrink-0">
+                        <History className="w-4 h-4 text-teal-300" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white">AI Memory Time Retention</div>
+                        <p className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
+                          Configure how many days persistent memory keeps user joins, file requests/deliveries, AI chats, admin logins, and management actions in DATA_DIR.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveAiOptionPanel(null)}
+                      aria-label="Close AI Memory Time Retention"
+                      className="text-zinc-400 hover:text-white cursor-pointer shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-white/10">
+                    <button
+                      type="button"
+                      aria-label="Decrease AI Memory Time Retention"
+                      onClick={() => setAiMemoryDaysInput((d) => Math.max(1, d - 1))}
+                      className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      max={3650}
+                      value={aiMemoryDaysInput}
+                      onChange={(e) => setAiMemoryDaysInput(Math.max(1, Math.min(3650, Number(e.target.value) || 1)))}
+                      className="w-16 px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono tabular-nums text-white text-center focus:outline-none focus:border-teal-400"
+                    />
+                    <span className="text-[11px] text-zinc-400 mr-1">days</span>
+                    <button
+                      type="button"
+                      aria-label="Increase AI Memory Time Retention"
+                      onClick={() => setAiMemoryDaysInput((d) => Math.min(3650, d + 1))}
+                      className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={aiSaving}
+                      onClick={() =>
+                        saveAIConfigPayload(
+                          { memoryRetentionDays: aiMemoryDaysInput },
+                          `AI Memory Time saved (${aiMemoryDaysInput} day${aiMemoryDaysInput === 1 ? '' : 's'})`
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      Save
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {[1, 3, 7, 14, 30, 90].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => setAiMemoryDaysInput(d)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-mono tabular-nums font-bold border cursor-pointer ${
+                            aiMemoryDaysInput === d
+                              ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          {d}d
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={aiMemoryLoading}
+                        onClick={async () => {
+                          try {
+                            const r = await api.purgeExpiredAIMemory();
+                            toast.success(`Purged ${r.removed} expired entry(s); ${r.remaining} retained`);
+                            await loadAIMemory();
+                          } catch (err: any) {
+                            toast.error(err?.message || 'Failed to purge expired entries');
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        Purge Expired
+                      </button>
+                      <button
+                        type="button"
+                        disabled={aiMemoryLoading || aiMemoryTotalRetained === 0}
+                        onClick={async () => {
+                          try {
+                            const r = await api.clearAIMemory();
+                            toast.success(`Cleared ${r.cleared} memory entry(s)`);
+                            await loadAIMemory();
+                          } catch (err: any) {
+                            toast.error(err?.message || 'Failed to clear AI Memory');
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Clear All</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Add / Edit Provider Form */}
+              {showAIProviderForm && (
+                <form
+                  onSubmit={handleSaveAIProviderForm}
+                  className="glass rounded-2xl p-4 border border-violet-400/30 space-y-3 animate-tab-fade-in"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="text-xs font-bold text-white flex items-center gap-2">
+                      <Key className="w-3.5 h-3.5 text-violet-300" />
+                      <span>{editingAIProviderId ? 'Edit AI Provider' : 'Add AI Provider Key'}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAIProviderForm(false);
+                        setEditingAIProviderId(null);
+                      }}
+                      className="text-zinc-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                        Label / Name
+                      </label>
+                      <input
+                        type="text"
+                        value={aiFormName}
+                        onChange={(e) => setAiFormName(e.target.value)}
+                        placeholder="e.g. Primary Gemini Key"
+                        className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-violet-400"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                        Provider
+                      </label>
+                      <select
+                        value={aiFormProvider}
+                        onChange={(e) => {
+                          const nextP = e.target.value as AIProviderType;
+                          setAiFormProvider(nextP);
+                          setAiFormModel(AI_MODEL_DEFAULTS[nextP]);
+                          if (nextP === 'xkiro') {
+                            setAiFormFallbackModels(DEFAULT_XKIRO_FALLBACK_PRESET.join(', '));
+                          } else if (aiFormProvider === 'xkiro') {
+                            setAiFormFallbackModels('');
+                          }
+                        }}
+                        className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-violet-400"
+                      >
+                        <option value="xkiro">Xkiro AI (xkiro.com)</option>
+                        <option value="gemini">Google Gemini</option>
+                        <option value="openai">OpenAI</option>
+                        <option value="openrouter">OpenRouter</option>
+                        <option value="groq">Groq</option>
+                        <option value="deepseek">DeepSeek</option>
+                        <option value="custom">Custom OpenAI-Compatible</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                        Primary Model ID
+                      </label>
+                      <input
+                        type="text"
+                        value={aiFormModel}
+                        onChange={(e) => setAiFormModel(e.target.value)}
+                        placeholder={AI_MODEL_DEFAULTS[aiFormProvider]}
+                        className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                        Priority Order (1 = First)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={99}
+                        value={aiFormPriority}
+                        onChange={(e) => setAiFormPriority(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
+                      />
+                    </div>
+
+                    <div className={aiFormProvider === 'custom' ? '' : 'sm:col-span-2'}>
+                      <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                        API Key
+                      </label>
+                      <input
+                        type="password"
+                        value={aiFormApiKey}
+                        onChange={(e) => setAiFormApiKey(e.target.value)}
+                        placeholder={
+                          editingAIProviderId
+                            ? 'Leave blank to keep existing API key'
+                            : aiFormProvider === 'xkiro'
+                            ? 'Paste your Xkiro AI API key'
+                            : 'Paste provider API key'
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
+                      />
+                    </div>
+
+                    {aiFormProvider === 'custom' && (
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                          HTTPS Endpoint URL
+                        </label>
+                        <input
+                          type="url"
+                          value={aiFormBaseUrl}
+                          onChange={(e) => setAiFormBaseUrl(e.target.value)}
+                          placeholder="https://api.example.com/v1/chat/completions"
+                          className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
+                        />
+                      </div>
+                    )}
+
+                    {aiFormProvider === 'xkiro' && (
+                      <div className="sm:col-span-2 rounded-xl bg-zinc-950/70 border border-violet-400/20 p-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="text-[11px] font-bold text-violet-200">
+                            Xkiro Free Models (:free) — Click Primary or Toggle Fallback
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleFetchXkiroModels}
+                            disabled={xkiroFetchingModels}
+                            className="px-2.5 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/30 text-[10px] font-bold text-violet-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${xkiroFetchingModels ? 'animate-spin' : ''}`} />
+                            <span>Sync Xkiro Free Models</span>
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                          {xkiroFreeModels.slice(0, 20).map((mId) => {
+                            const isPrimary = aiFormModel.trim() === mId;
+                            const isFallback = aiFormFallbackModels
+                              .split(/[\n,]+/)
+                              .map((s) => s.trim())
+                              .includes(mId);
+                            return (
+                              <div
+                                key={mId}
+                                className={`inline-flex items-center rounded-lg border text-[10px] font-mono overflow-hidden ${
+                                  isPrimary
+                                    ? 'bg-violet-500/25 border-violet-400 text-white'
+                                    : isFallback
+                                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                                    : 'bg-zinc-900 border-zinc-800 text-zinc-300'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => setAiFormModel(mId)}
+                                  title="Set as Primary Model"
+                                  className="px-2 py-1 hover:bg-white/10 cursor-pointer"
+                                >
+                                  {isPrimary ? `★ ${mId}` : mId}
+                                </button>
+                                {!isPrimary && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleFallbackModelChip(mId)}
+                                    title={isFallback ? 'Remove from Fallback Models' : 'Add to Fallback Models'}
+                                    className="px-1.5 py-1 border-l border-white/10 hover:bg-white/10 font-bold cursor-pointer"
+                                  >
+                                    {isFallback ? '✓' : '+'}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+                        Fallback Models (comma or newline separated — auto failover before next key)
+                      </label>
+                      <input
+                        type="text"
+                        value={aiFormFallbackModels}
+                        onChange={(e) => setAiFormFallbackModels(e.target.value)}
+                        placeholder={
+                          aiFormProvider === 'xkiro'
+                            ? 'qwen/qwen3.8-max:free, qwen/qwen3.8-max-preview:free'
+                            : 'Optional backup model IDs for this key'
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={aiFormConfirmImmediately}
+                      onChange={(e) => setAiFormConfirmImmediately(e.target.checked)}
+                      className="rounded border-zinc-700 bg-zinc-950 text-violet-500"
+                    />
+                    <span>Confirm and activate this key immediately for /ai responses</span>
+                  </label>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAIProviderForm(false);
+                        setEditingAIProviderId(null);
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={aiSaving}
+                      className="px-4 py-1.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {aiSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                      <span>{editingAIProviderId ? 'Save Changes' : 'Save & Confirm'}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
 
             {/* Providers Toolbar */}
-            <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
               <div>
-                <h3 className="hidden text-xs font-bold uppercase tracking-wider text-zinc-400">
-                  Configured AI Keys &amp; Failover Order ({sortedProviders.length})
+                <h3 className="text-xs font-bold text-white">
+                  AI Providers &amp; Failover Order ({sortedProviders.length})
                 </h3>
-                <p className="hidden text-[11px] text-zinc-500">
-                  Confirmed &amp; enabled providers run in priority order with automatic failover on rate limits or errors.
+                <p className="text-[11px] text-zinc-400">
+                  Confirmed &amp; enabled keys run in priority order with automatic failover.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                {activeReadyCount > 0 && (
+              {(activeReadyCount > 0 || (aiConfigState.inheritedFromMain?.count || 0) > 0) && (
+                <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() => handleTestAIProvider()}
                     disabled={aiTestingId !== null}
-                    className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-200 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
                   >
                     {aiTestingId === 'all' ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -10134,254 +10741,9 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                     )}
                     <span>Test Failover</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleOpenAddAIProvider}
-                  className="px-3 py-1.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add AI Key</span>
-                </button>
-              </div>
+                </div>
+              )}
             </div>
-
-            {/* Add / Edit Provider Form */}
-            {showAIProviderForm && (
-              <form
-                onSubmit={handleSaveAIProviderForm}
-                className="glass rounded-2xl p-4 border border-violet-400/30 space-y-3"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="text-xs font-bold text-white flex items-center gap-2">
-                    <Key className="w-3.5 h-3.5 text-violet-300" />
-                    <span>{editingAIProviderId ? 'Edit AI Provider' : 'Add AI Provider Key'}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowAIProviderForm(false);
-                      setEditingAIProviderId(null);
-                    }}
-                    className="text-zinc-400 hover:text-white cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
-                      Label / Name
-                    </label>
-                    <input
-                      type="text"
-                      value={aiFormName}
-                      onChange={(e) => setAiFormName(e.target.value)}
-                      placeholder="e.g. Primary Gemini Key"
-                      className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-violet-400"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
-                      Provider
-                    </label>
-                    <select
-                      value={aiFormProvider}
-                      onChange={(e) => {
-                        const nextP = e.target.value as AIProviderType;
-                        setAiFormProvider(nextP);
-                        setAiFormModel(AI_MODEL_DEFAULTS[nextP]);
-                        if (nextP === 'xkiro') {
-                          setAiFormFallbackModels(DEFAULT_XKIRO_FALLBACK_PRESET.join(', '));
-                        } else if (aiFormProvider === 'xkiro') {
-                          setAiFormFallbackModels('');
-                        }
-                      }}
-                      className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-violet-400"
-                    >
-                      <option value="xkiro">Xkiro AI (xkiro.com)</option>
-                      <option value="gemini">Google Gemini</option>
-                      <option value="openai">OpenAI</option>
-                      <option value="openrouter">OpenRouter</option>
-                      <option value="groq">Groq</option>
-                      <option value="deepseek">DeepSeek</option>
-                      <option value="custom">Custom OpenAI-Compatible</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
-                      Primary Model ID
-                    </label>
-                    <input
-                      type="text"
-                      value={aiFormModel}
-                      onChange={(e) => setAiFormModel(e.target.value)}
-                      placeholder={AI_MODEL_DEFAULTS[aiFormProvider]}
-                      className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
-                      Priority Order (1 = First)
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={99}
-                      value={aiFormPriority}
-                      onChange={(e) => setAiFormPriority(Math.max(1, Number(e.target.value) || 1))}
-                      className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
-                    />
-                  </div>
-
-                  <div className={aiFormProvider === 'custom' ? '' : 'sm:col-span-2'}>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
-                      API Key
-                    </label>
-                    <input
-                      type="password"
-                      value={aiFormApiKey}
-                      onChange={(e) => setAiFormApiKey(e.target.value)}
-                      placeholder={
-                        editingAIProviderId
-                          ? 'Leave blank to keep existing API key'
-                          : aiFormProvider === 'xkiro'
-                          ? 'Paste your Xkiro AI API key'
-                          : 'Paste provider API key'
-                      }
-                      className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
-                    />
-                  </div>
-
-                  {aiFormProvider === 'custom' && (
-                    <div>
-                      <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
-                        HTTPS Endpoint URL
-                      </label>
-                      <input
-                        type="url"
-                        value={aiFormBaseUrl}
-                        onChange={(e) => setAiFormBaseUrl(e.target.value)}
-                        placeholder="https://api.example.com/v1/chat/completions"
-                        className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
-                      />
-                    </div>
-                  )}
-
-                  {aiFormProvider === 'xkiro' && (
-                    <div className="sm:col-span-2 rounded-xl bg-zinc-950/70 border border-violet-400/20 p-3 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="text-[11px] font-bold text-violet-200">
-                          Xkiro Free Models (:free) — Click Primary or Toggle Fallback
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleFetchXkiroModels}
-                          disabled={xkiroFetchingModels}
-                          className="px-2.5 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/30 text-[10px] font-bold text-violet-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                        >
-                          <RefreshCw className={`w-3 h-3 ${xkiroFetchingModels ? 'animate-spin' : ''}`} />
-                          <span>Sync Xkiro Free Models</span>
-                        </button>
-                      </div>
-
-                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
-                        {xkiroFreeModels.slice(0, 20).map((mId) => {
-                          const isPrimary = aiFormModel.trim() === mId;
-                          const isFallback = aiFormFallbackModels
-                            .split(/[\n,]+/)
-                            .map((s) => s.trim())
-                            .includes(mId);
-                          return (
-                            <div
-                              key={mId}
-                              className={`inline-flex items-center rounded-lg border text-[10px] font-mono overflow-hidden ${
-                                isPrimary
-                                  ? 'bg-violet-500/25 border-violet-400 text-white'
-                                  : isFallback
-                                  ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
-                                  : 'bg-zinc-900 border-zinc-800 text-zinc-300'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => setAiFormModel(mId)}
-                                title="Set as Primary Model"
-                                className="px-2 py-1 hover:bg-white/10 cursor-pointer"
-                              >
-                                {isPrimary ? `★ ${mId}` : mId}
-                              </button>
-                              {!isPrimary && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleToggleFallbackModelChip(mId)}
-                                  title={isFallback ? 'Remove from Fallback Models' : 'Add to Fallback Models'}
-                                  className="px-1.5 py-1 border-l border-white/10 hover:bg-white/10 font-bold cursor-pointer"
-                                >
-                                  {isFallback ? '✓' : '+'}
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="sm:col-span-2">
-                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
-                      Fallback Models (comma or newline separated — auto failover before next key)
-                    </label>
-                    <input
-                      type="text"
-                      value={aiFormFallbackModels}
-                      onChange={(e) => setAiFormFallbackModels(e.target.value)}
-                      placeholder={
-                        aiFormProvider === 'xkiro'
-                          ? 'qwen/qwen3.8-max:free, qwen/qwen3.8-max-preview:free'
-                          : 'Optional backup model IDs for this key'
-                      }
-                      className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
-                    />
-                  </div>
-                </div>
-
-                <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={aiFormConfirmImmediately}
-                    onChange={(e) => setAiFormConfirmImmediately(e.target.checked)}
-                    className="rounded border-zinc-700 bg-zinc-950 text-violet-500"
-                  />
-                  <span>Confirm and activate this key immediately for /ai responses</span>
-                </label>
-
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowAIProviderForm(false);
-                      setEditingAIProviderId(null);
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={aiSaving}
-                    className="px-4 py-1.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    {aiSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                    <span>{editingAIProviderId ? 'Save Changes' : 'Save & Confirm'}</span>
-                  </button>
-                </div>
-              </form>
-            )}
 
             {/* Providers List */}
             {sortedProviders.length === 0 ? (
@@ -10821,113 +11183,6 @@ export const MoreTab: React.FC<MoreTabProps> = ({
         ) : (
           /* AI Memory Tab */
           <div className="space-y-4">
-            {/* Retention Control Card */}
-            <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-xs font-bold text-white flex items-center gap-2">
-                    <Database className="w-4 h-4 text-emerald-300" />
-                    <span>AI Memory Time Retention</span>
-                  </h3>
-                  <p className="text-[11px] text-zinc-400 mt-0.5">
-                    Configure how many days persistent memory keeps user joins, file requests/deliveries, AI chats, admin logins, and management actions in DATA_DIR.
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() => setAiMemoryDaysInput((d) => Math.max(1, d - 1))}
-                    className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
-                  >
-                    <Minus className="w-3.5 h-3.5" />
-                  </button>
-                  <input
-                    type="number"
-                    min={1}
-                    max={3650}
-                    value={aiMemoryDaysInput}
-                    onChange={(e) => setAiMemoryDaysInput(Math.max(1, Math.min(3650, Number(e.target.value) || 1)))}
-                    className="w-16 px-2 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-white text-center focus:outline-none focus:border-violet-400"
-                  />
-                  <span className="text-[11px] text-zinc-400 mr-1">days</span>
-                  <button
-                    type="button"
-                    onClick={() => setAiMemoryDaysInput((d) => Math.min(3650, d + 1))}
-                    className="p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={aiSaving}
-                    onClick={() =>
-                      saveAIConfigPayload(
-                        { memoryRetentionDays: aiMemoryDaysInput },
-                        `AI Memory Time saved (${aiMemoryDaysInput} day${aiMemoryDaysInput === 1 ? '' : 's'})`
-                      )
-                    }
-                    className="px-3 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-                  >
-                    Save
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {[1, 3, 7, 14, 30, 90].map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => setAiMemoryDaysInput(d)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border cursor-pointer ${
-                        aiMemoryDaysInput === d
-                          ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
-                          : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
-                      }`}
-                    >
-                      {d}d
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={aiMemoryLoading}
-                    onClick={async () => {
-                      try {
-                        const r = await api.purgeExpiredAIMemory();
-                        toast.success(`Purged ${r.removed} expired entry(s); ${r.remaining} retained`);
-                        await loadAIMemory();
-                      } catch (err: any) {
-                        toast.error(err?.message || 'Failed to purge expired entries');
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    Purge Expired
-                  </button>
-                  <button
-                    type="button"
-                    disabled={aiMemoryLoading || aiMemoryTotalRetained === 0}
-                    onClick={async () => {
-                      try {
-                        const r = await api.clearAIMemory();
-                        toast.success(`Cleared ${r.cleared} memory entry(s)`);
-                        await loadAIMemory();
-                      } catch (err: any) {
-                        toast.error(err?.message || 'Failed to clear AI Memory');
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Clear All</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
             {/* Retained Activity Log Feed */}
             <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -11049,6 +11304,207 @@ export const MoreTab: React.FC<MoreTabProps> = ({
             </div>
           </div>
         )}
+      </div>
+    );
+  }
+
+  // -------------------------------------------------------------
+  // SUB-VIEW: BOT SYSTEM DOCUMENTATION (/docs & /doc)
+  // -------------------------------------------------------------
+  if (subView === 'bot_docs') {
+    const activeBotId = getActiveBotId();
+    const botSuffix = activeBotId && activeBotId !== 'main' ? `?bot_id=${encodeURIComponent(activeBotId)}` : '';
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const docsPath = `/docs${botSuffix}`;
+    const docPath = `/doc${botSuffix}`;
+    const docsFullUrl = `${origin}${docsPath}`;
+    const docFullUrl = `${origin}${docPath}`;
+    const canEditDocs = currentUser.role === 'owner' || Boolean(currentUser.permissions?.settings_edit);
+
+    const copyDocUrl = async (url: string, label: string) => {
+      try {
+        await navigator.clipboard.writeText(url);
+        toast.success(`Copied ${label} link`);
+      } catch {
+        toast.error(`Unable to copy ${label} link`);
+      }
+    };
+
+    return (
+      <div className="space-y-4 pb-28 md:pb-8">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            {renderSubViewBackButton('menu', 'Back to More')}
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-white flex items-center gap-2 truncate">
+                <BookOpen className="w-4 h-4 text-sky-400 shrink-0" />
+                <span>System Docs (/docs &amp; /doc)</span>
+              </h2>
+              <p className="text-[11px] text-zinc-400 truncate">
+                Live bot reference served in browsers &amp; synced into the AI Agent
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={loadBotDocs}
+            disabled={botDocsLoading}
+            className="glass tap px-3 py-1.5 rounded-xl text-xs font-semibold text-white/80 hover:text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${botDocsLoading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        {/* Public Browser Routes Card */}
+        <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <h3 className="text-xs font-bold text-white">Public Documentation Routes</h3>
+              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                Open directly on your domain at <span className="font-mono text-sky-300">/docs</span> or{' '}
+                <span className="font-mono text-sky-300">/doc</span>. Reads live settings, commands, broadcast rules, and custom notes for this bot only.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              <a
+                href={docsPath}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="tap px-3 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white text-xs font-bold flex items-center gap-1.5"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Open /docs</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => copyDocUrl(docsFullUrl, '/docs')}
+                className="tap px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy /docs</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => copyDocUrl(docFullUrl, '/doc')}
+                className="tap px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy /doc</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
+            <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-white/10 truncate text-zinc-300">
+              {docsFullUrl}
+            </div>
+            <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-white/10 truncate text-zinc-300">
+              {docFullUrl}
+            </div>
+          </div>
+        </div>
+
+        {/* Editable Custom Bot Rules & Notes */}
+        <div className="glass rounded-2xl p-4 border border-white/10 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <h3 className="text-xs font-bold text-white">Custom Bot Rules &amp; Documentation Notes</h3>
+              <p className="text-[11px] text-zinc-400">
+                Persisted in DATA_DIR for this bot. Automatically injected into the AI Agent&apos;s knowledge base and displayed on /docs &amp; /doc.
+              </p>
+            </div>
+            {botDocsSnapshot?.customNotesUpdatedAt && (
+              <span className="text-[10px] font-mono text-zinc-400 tabular-nums">
+                Updated {new Date(botDocsSnapshot.customNotesUpdatedAt).toLocaleString()}
+              </span>
+            )}
+          </div>
+
+          <textarea
+            value={botDocsDraft}
+            onChange={(e) => setBotDocsDraft(e.target.value)}
+            rows={5}
+            disabled={!canEditDocs || botDocsSaving}
+            placeholder="Write custom bot policies, panel download instructions, VIP rules, or support notes here (separate paragraphs with a blank line)..."
+            className="w-full p-3 rounded-xl bg-zinc-950/80 border border-white/10 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-sky-400/60 leading-relaxed"
+          />
+
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[10px] font-mono text-zinc-500 tabular-nums">
+              {botDocsDraft.length} / 12000 chars
+            </span>
+            <div className="flex items-center gap-2">
+              {botDocsDraft.trim() && canEditDocs && (
+                <button
+                  type="button"
+                  onClick={() => handleSaveBotDocs('')}
+                  disabled={botDocsSaving}
+                  className="tap px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-rose-200 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  Clear Notes
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleSaveBotDocs()}
+                disabled={!canEditDocs || botDocsSaving}
+                className="tap px-4 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {botDocsSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                <span>{botDocsSaving ? 'Saving...' : 'Save Notes to DATA_DIR'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Auto-Synced Documentation Preview */}
+        {botDocsLoading && !botDocsSnapshot ? (
+          <div className="glass rounded-2xl p-6 flex items-center justify-center gap-2 text-xs text-zinc-400">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>Loading system documentation...</span>
+          </div>
+        ) : botDocsSnapshot ? (
+          <div className="space-y-3">
+            {botDocsSnapshot.sections.map((section) => (
+              <div key={section.id} className="glass rounded-2xl p-4 border border-white/10 space-y-2.5">
+                <div>
+                  <h4 className="text-xs font-bold text-white">{section.title}</h4>
+                  <p className="text-[11px] text-zinc-400">{section.summary}</p>
+                </div>
+                {section.commands && section.commands.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    {section.commands.map((cmd) => (
+                      <div
+                        key={cmd.command}
+                        className="p-2.5 rounded-xl bg-zinc-950/70 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11px]"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold text-sky-300">{cmd.command}</span>
+                          <span className="text-zinc-500">{cmd.audience}</span>
+                        </div>
+                        <span className="text-zinc-300">{cmd.summary}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="space-y-1.5">
+                  {section.rules.map((rule) => (
+                    <div
+                      key={rule.title}
+                      className="p-2.5 rounded-xl bg-zinc-950/60 border border-white/10 space-y-0.5"
+                    >
+                      <div className="text-[11px] font-semibold text-white">{rule.title}</div>
+                      <p className="text-[11px] text-zinc-300 leading-relaxed whitespace-pre-wrap">{rule.detail}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
       </div>
     );
   }

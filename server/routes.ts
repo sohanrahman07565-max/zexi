@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
 import dotenv from 'dotenv';
-import { storage, StorageManager, storageContext, AdminUser, ItemRecord, ItemFileEntry, TriggerType, OpenMode, ClonedBotRecord, SharedStorageService, KeyPoolRecord, FreeFireGuestAccountRecord, DEFAULT_MODERATION_DURATIONS, sanitizeModerationDurations, AIMemoryCategory } from './storage';
+import { storage, StorageManager, storageContext, AdminUser, ItemRecord, ItemFileEntry, TriggerType, OpenMode, ClonedBotRecord, SharedStorageService, KeyPoolRecord, FreeFireGuestAccountRecord, DEFAULT_MODERATION_DURATIONS, sanitizeModerationDurations, AIMemoryCategory, LastAIErrorAttempt } from './storage';
 import { TelegramService, TelegramBotManager, BotSingletonLock, getItemPayload } from './telegram';
 import { hashPassword, verifyPassword, signSessionToken, verifySessionToken } from './auth';
 import { FreeFireGuestService, parseGuestCredentialsFromBuffer } from './ffGuestApi';
@@ -28,8 +28,19 @@ import {
   getActiveConfirmedProviders,
   getProviderModelChain,
   fetchXkiroModels,
-  isValidExternalAiBaseUrl
+  isValidExternalAiBaseUrl,
+  extractHttpStatus,
+  redactAISecrets
 } from './aiAgent';
+import { buildBotDocsSnapshot } from './botDocs';
+import {
+  clearLiveLogs,
+  getRecentLiveLogs,
+  LiveLogEntry,
+  logsBus,
+  botScopesMatch,
+  normalizeLogBotScope
+} from './liveLogs';
 
 dotenv.config({ override: true });
 
@@ -105,6 +116,64 @@ apiRouter.get('/health', async (_req: Request, res: Response) => {
       conflicts: BotSingletonLock.getAllConflicts()
     }
   });
+});
+
+// Public Bot System Documentation endpoint (read-only, zero secrets, strictly scoped to active bot)
+apiRouter.get('/docs', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  try {
+    const [settings, items, templates, botDocs] = await Promise.all([
+      storage.getSettings(),
+      storage.getItems().catch(() => []),
+      storage.getTemplates().catch(() => ({})),
+      storage.getBotDocs().catch(() => ({ customNotes: '' }))
+    ]);
+    const docs = buildBotDocsSnapshot({
+      botId: storage.botId || 'main',
+      settings,
+      items,
+      templatesCount: Object.keys(templates || {}).length,
+      botDocs
+    });
+    return res.status(200).json({ success: true, docs });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to build bot documentation' });
+  }
+});
+
+// Update Custom Bot System Documentation notes (Admin RBAC protected, persisted in DATA_DIR)
+apiRouter.put('/docs', authenticate, requirePermission('settings_edit'), async (req: Request, res: Response) => {
+  try {
+    const currentAdmin = (req as any).admin as AdminUser;
+    if (typeof req.body?.customNotes !== 'string') {
+      return res.status(400).json({ error: 'customNotes must be a string' });
+    }
+    const updatedBotDocs = await storage.updateBotDocs(
+      req.body.customNotes,
+      currentAdmin?.name || currentAdmin?.id || 'admin'
+    );
+    await logAdminMemoryAction(
+      storage,
+      currentAdmin,
+      'update_bot_docs',
+      `${currentAdmin?.name || 'Admin'} updated custom Bot System Documentation notes (${updatedBotDocs.customNotes.length} chars)`
+    );
+    const [settings, items, templates] = await Promise.all([
+      storage.getSettings(),
+      storage.getItems().catch(() => []),
+      storage.getTemplates().catch(() => ({}))
+    ]);
+    const docs = buildBotDocsSnapshot({
+      botId: storage.botId || 'main',
+      settings,
+      items,
+      templatesCount: Object.keys(templates || {}).length,
+      botDocs: updatedBotDocs
+    });
+    return res.status(200).json({ success: true, docs });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to update bot documentation' });
+  }
 });
 
 // Self-hosted Free Fire Guest Account Bancheck API
@@ -4453,7 +4522,8 @@ function formatSafeAIConfigResponse(settings: Awaited<ReturnType<typeof storage.
     sttEndpoint: String(ai.sttEndpoint || ''),
     sttApiKeyMasked: maskSecretKey(ai.sttApiKey),
     hasSttKey: Boolean(ai.sttApiKey),
-    sttModel: String(ai.sttModel || '')
+    sttModel: String(ai.sttModel || ''),
+    lastAiError: ai.lastAiError || null
   };
 }
 
@@ -4461,9 +4531,73 @@ function formatSafeAIConfigResponse(settings: Awaited<ReturnType<typeof storage.
 apiRouter.get('/ai-config', authenticate, async (_req: Request, res: Response) => {
   try {
     const settings = await storage.getSettings();
-    return res.json({ success: true, config: formatSafeAIConfigResponse(settings) });
+    const baseConfig = formatSafeAIConfigResponse(settings);
+    const botId = String((storage as any)?.botId || 'main').trim() || 'main';
+    let inheritedFromMain: {
+      count: number;
+      providers: Array<{ id: string; name: string; provider: string; model: string; isOnline: boolean }>;
+    } | null = null;
+
+    if (botId !== 'main') {
+      const localReady = (settings?.aiConfig?.providers || []).filter(
+        (p) => p && p.enabled !== false && p.confirmed === true && Boolean(p.apiKey?.trim())
+      );
+      if (localReady.length === 0) {
+        const mainSettings = await StorageManager.getMainStorage().getSettings().catch(() => null);
+        const mainReady = (mainSettings?.aiConfig?.providers || []).filter(
+          (p) => p && p.enabled !== false && p.confirmed === true && Boolean(p.apiKey?.trim())
+        );
+        if (mainReady.length > 0) {
+          inheritedFromMain = {
+            count: mainReady.length,
+            providers: mainReady.map((p) => ({
+              id: p.id,
+              name: p.name,
+              provider: p.provider,
+              model: p.model,
+              isOnline: Boolean(p.isOnline && !p.lastError)
+            }))
+          };
+        }
+      }
+    }
+
+    return res.json({
+      success: true,
+      config: {
+        ...baseConfig,
+        ...(inheritedFromMain ? { inheritedFromMain } : {})
+      }
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to load AI configuration' });
+  }
+});
+
+// GET /api/ai-config/last-error
+apiRouter.get('/ai-config/last-error', authenticate, async (_req: Request, res: Response) => {
+  try {
+    const lastAiError = await storage.getLastAIError();
+    return res.json({ success: true, lastAiError: lastAiError || null });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to load last AI error' });
+  }
+});
+
+// DELETE /api/ai-config/last-error
+apiRouter.delete('/ai-config/last-error', authenticate, requirePermission('settings_edit'), async (req: Request, res: Response) => {
+  try {
+    const currentAdmin = (req as any).admin as AdminUser;
+    await storage.clearLastAIError();
+    await logAdminMemoryAction(
+      storage,
+      currentAdmin,
+      'clear_last_ai_error',
+      `${currentAdmin?.name || 'Admin'} cleared Last AI Error log`
+    );
+    return res.json({ success: true, lastAiError: null });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to clear last AI error' });
   }
 });
 
@@ -4526,7 +4660,8 @@ apiRouter.put('/ai-config', authenticate, requirePermission('settings_edit'), as
         providers: nextProviders,
         ...(nextSttEndpoint ? { sttEndpoint: nextSttEndpoint } : {}),
         ...(nextSttKey ? { sttApiKey: nextSttKey } : {}),
-        ...(nextSttModel ? { sttModel: nextSttModel } : {})
+        ...(nextSttModel ? { sttModel: nextSttModel } : {}),
+        ...(currentAI.lastAiError ? { lastAiError: currentAI.lastAiError } : {})
       }
     });
     await logAdminMemoryAction(
@@ -4610,6 +4745,7 @@ apiRouter.post('/ai-config/xkiro-models', authenticate, requirePermission('setti
 apiRouter.post('/ai-config/test', authenticate, requirePermission('settings_edit'), async (req: Request, res: Response) => {
   try {
     const settings = await storage.getSettings();
+    const botId = String((storage as any)?.botId || 'main').trim() || 'main';
     const aiConfig = settings.aiConfig || {
       enabled: true,
       idleTimeoutMinutes: 3,
@@ -4617,9 +4753,19 @@ apiRouter.post('/ai-config/test', authenticate, requirePermission('settings_edit
       providers: []
     };
     const requestedId = req.body?.providerId ? String(req.body.providerId).trim() : '';
-    const candidates = requestedId
+    let candidates = requestedId
       ? (aiConfig.providers || []).filter((p) => p.id === requestedId && Boolean(p.apiKey?.trim()))
       : getActiveConfirmedProviders(aiConfig);
+    let testedInheritedFromMain = false;
+
+    if (candidates.length === 0 && !requestedId && botId !== 'main') {
+      const mainSettings = await StorageManager.getMainStorage().getSettings().catch(() => null);
+      const mainCandidates = mainSettings?.aiConfig ? getActiveConfirmedProviders(mainSettings.aiConfig) : [];
+      if (mainCandidates.length > 0) {
+        candidates = mainCandidates;
+        testedInheritedFromMain = true;
+      }
+    }
 
     if (candidates.length === 0) {
       return res.status(400).json({ error: 'No confirmed provider with an API key is available to test.' });
@@ -4627,10 +4773,14 @@ apiRouter.post('/ai-config/test', authenticate, requirePermission('settings_edit
 
     let lastError = 'Connection test failed';
     let workingProviders = [...(aiConfig.providers || [])];
+    const attemptedProviders: LastAIErrorAttempt[] = [];
+    let totalAttempts = 0;
+
     for (const candidate of candidates) {
       const models = getProviderModelChain(candidate);
       let candidateErr = '';
       for (const modelId of models) {
+        totalAttempts++;
         try {
           const reply = await callSingleAIProvider(
             { ...candidate, model: modelId },
@@ -4639,21 +4789,39 @@ apiRouter.post('/ai-config/test', authenticate, requirePermission('settings_edit
             'Ping',
             { jsonMode: false, timeoutMs: 15000 }
           );
-          const promoted = promoteAndReorderProviders(workingProviders, candidate.id, { ok: true });
-          workingProviders = promoted.providers;
-          await storage.updateSettings({ aiConfig: { ...aiConfig, providers: workingProviders } });
+          if (!testedInheritedFromMain) {
+            workingProviders = workingProviders.map((p) =>
+              p.id === candidate.id && p.enabled !== false && !p.confirmed
+                ? { ...p, confirmed: true }
+                : p
+            );
+            const promoted = promoteAndReorderProviders(workingProviders, candidate.id, { ok: true });
+            workingProviders = promoted.providers;
+            await storage.updateSettings({ aiConfig: { ...aiConfig, providers: workingProviders } });
+          }
           return res.json({
             success: true,
             providerName: candidate.name,
             modelUsed: modelId,
-            reply: reply.slice(0, 160)
+            reply: reply.slice(0, 160),
+            inheritedFromMain: testedInheritedFromMain
           });
         } catch (err: any) {
-          candidateErr = `${modelId}: ${err?.message || 'Provider error'}`;
+          const reason = redactAISecrets(err?.message || 'Provider error', 500) || 'Provider error';
+          const httpStatus = extractHttpStatus(err);
+          candidateErr = `${modelId}: ${reason}`;
           lastError = candidateErr;
+          attemptedProviders.push({
+            providerId: candidate.id,
+            provider: candidate.provider,
+            providerName: candidate.name || candidate.provider,
+            model: modelId,
+            ...(httpStatus !== undefined ? { httpStatus } : {}),
+            reason
+          });
         }
       }
-      if (candidateErr) {
+      if (candidateErr && !testedInheritedFromMain) {
         const demoted = promoteAndReorderProviders(workingProviders, candidate.id, {
           ok: false,
           error: candidateErr.slice(0, 200)
@@ -4662,8 +4830,26 @@ apiRouter.post('/ai-config/test', authenticate, requirePermission('settings_edit
       }
     }
 
-    await storage.updateSettings({ aiConfig: { ...aiConfig, providers: workingProviders } }).catch(() => {});
-    return res.status(502).json({ error: lastError });
+    if (!testedInheritedFromMain) {
+      await storage.updateSettings({ aiConfig: { ...aiConfig, providers: workingProviders } }).catch(() => {});
+    }
+    const primaryFailed = attemptedProviders[0];
+    const recordedError = await storage.recordLastAIError({
+      botId,
+      botLabel: settings.botUsername ? `@${settings.botUsername}` : botId,
+      providerId: primaryFailed?.providerId,
+      provider: primaryFailed?.provider || 'unknown',
+      providerName: primaryFailed?.providerName || 'AI Provider',
+      model: primaryFailed?.model,
+      mode: 'test',
+      httpStatus: primaryFailed?.httpStatus,
+      errorReason: redactAISecrets(primaryFailed?.reason || lastError, 900),
+      attempts: totalAttempts,
+      attemptedProviders,
+      userPreview: 'Admin Panel Provider Connection Test'
+    }).catch(() => null);
+
+    return res.status(502).json({ error: lastError, lastAiError: recordedError });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to test AI provider' });
   }
@@ -5270,7 +5456,8 @@ apiRouter.post('/broadcast', authenticate, handleMulterSingle('media'), async (r
       fileName: req.file?.originalname,
       mimeType: req.file?.mimetype,
       pinMessage: isPinned,
-      targetUserIds: parsedTargets && parsedTargets.length > 0 ? parsedTargets : undefined
+      targetUserIds: parsedTargets && parsedTargets.length > 0 ? parsedTargets : undefined,
+      timeoutMs: 60_000
     });
 
     if (result.total === 0) {
@@ -5279,6 +5466,9 @@ apiRouter.post('/broadcast', authenticate, handleMulterSingle('media'), async (r
         total: 0,
         sent: 0,
         failed: 0,
+        timedOut: false,
+        cancelled: 0,
+        durationMs: result.durationMs,
         message: parsedTargets && parsedTargets.length > 0
           ? 'No matching users found for the specified target user IDs.'
           : 'No registered bot users found to broadcast to.'
@@ -5290,7 +5480,7 @@ apiRouter.post('/broadcast', authenticate, handleMulterSingle('media'), async (r
       storage,
       currentAdmin,
       'send_broadcast',
-      `${currentAdmin?.name || 'Admin'} sent broadcast (${mType}) to ${result.sent}/${result.total} user(s)`,
+      `${currentAdmin?.name || 'Admin'} sent broadcast (${mType}) to ${result.sent}/${result.total} user(s)${result.timedOut ? ` (stopped at 1m timeout, ${result.cancelled} cancelled)` : ''}`,
       { details: message ? String(message).slice(0, 160) : undefined }
     );
 
@@ -5299,7 +5489,12 @@ apiRouter.post('/broadcast', authenticate, handleMulterSingle('media'), async (r
       total: result.total,
       sent: result.sent,
       failed: result.failed,
-      message: `Broadcast completed — Total: ${result.total}, Successful: ${result.sent}, Failed: ${result.failed}.`
+      timedOut: result.timedOut,
+      cancelled: result.cancelled,
+      durationMs: result.durationMs,
+      message: result.timedOut
+        ? `Broadcast stopped at 1-minute timeout — Total: ${result.total}, Successful: ${result.sent}, Failed: ${result.failed} (${result.cancelled} cancelled on timeout).`
+        : `Broadcast completed — Total: ${result.total}, Successful: ${result.sent}, Failed: ${result.failed}.`
     });
   } catch (err: any) {
     console.error('[Broadcast] Exception during broadcast:', err);
@@ -5835,4 +6030,116 @@ apiRouter.post('/backup-server/restore-snapshot', authenticate, async (req: Requ
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to restore snapshot' });
   }
+});
+
+// =========================================================================
+// REAL-TIME SERVER LOG & ERROR STREAM ENDPOINTS
+// =========================================================================
+
+function resolveRequestedLogBotId(req: Request): string {
+  const sessionBotId = String((req as any).sessionBotId || 'main').trim() || 'main';
+  if (sessionBotId !== 'main') {
+    return normalizeLogBotScope(sessionBotId);
+  }
+  const activeCtxBotId = storageContext.getStore()?.botId;
+  if (activeCtxBotId) {
+    return normalizeLogBotScope(activeCtxBotId);
+  }
+  const raw =
+    (req.headers['x-bot-id'] as string) ||
+    (req.query.bot_id as string) ||
+    (req.query.botId as string) ||
+    'main';
+  return normalizeLogBotScope(raw);
+}
+
+// GET /api/logs/recent — Recent server, bot & AI log entries (bot-scoped & secret-redacted)
+apiRouter.get('/logs/recent', authenticate, (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const targetBotId = resolveRequestedLogBotId(req);
+  const sinceSeq = Number(req.query.sinceSeq || 0);
+  const limit = Number(req.query.limit || 200);
+  const levelRaw = String(req.query.level || 'all').toLowerCase();
+  const level = levelRaw === 'error' || levelRaw === 'warn' || levelRaw === 'info' ? levelRaw : 'all';
+  const result = getRecentLiveLogs({ sinceSeq, limit, level, botId: targetBotId });
+  return res.json({
+    success: true,
+    botId: targetBotId,
+    latestSeq: result.latestSeq,
+    entries: result.entries
+  });
+});
+
+// GET /api/logs/stream — Real-time Server-Sent Events stream of live server/bot/AI logs & errors (bot-scoped)
+apiRouter.get('/logs/stream', authenticate, (req: Request, res: Response) => {
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const targetBotId = resolveRequestedLogBotId(req);
+  const sinceSeq = Number(req.query.sinceSeq || 0);
+  const initial = getRecentLiveLogs({ sinceSeq, limit: 150, botId: targetBotId });
+
+  const writeEvent = (event: string, data: unknown) => {
+    if (res.writableEnded || res.destroyed) return;
+    try {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    } catch {}
+  };
+
+  writeEvent('init', {
+    botId: targetBotId,
+    connectedAt: new Date().toISOString(),
+    latestSeq: initial.latestSeq,
+    entries: initial.entries
+  });
+
+  const onEntry = (entry: LiveLogEntry) => {
+    if (!botScopesMatch(entry.botId, targetBotId)) return;
+    writeEvent('log', entry);
+  };
+
+  const onCleared = (payload: { botId?: string; latestSeq: number }) => {
+    if (payload?.botId && !botScopesMatch(payload.botId, targetBotId)) return;
+    writeEvent('cleared', payload);
+  };
+
+  logsBus.on('entry', onEntry);
+  logsBus.on('cleared', onCleared);
+
+  const keepAliveTimer = setInterval(() => {
+    if (res.writableEnded || res.destroyed) return;
+    try {
+      res.write(`: keepalive ${Date.now()}\n\n`);
+    } catch {}
+  }, 20000);
+
+  req.on('close', () => {
+    clearInterval(keepAliveTimer);
+    logsBus.off('entry', onEntry);
+    logsBus.off('cleared', onCleared);
+  });
+});
+
+// POST /api/logs/clear — Clear buffered live console logs strictly for the selected bot
+apiRouter.post('/logs/clear', authenticate, requirePermission('settings_edit'), (req: Request, res: Response) => {
+  const targetBotId = resolveRequestedLogBotId(req);
+  const result = clearLiveLogs(targetBotId);
+  return res.json({
+    success: true,
+    botId: targetBotId,
+    cleared: result.cleared,
+    latestSeq: result.latestSeq
+  });
+});
+
+// Capture any uncaught synchronous/async Express API errors into the live log stream
+apiRouter.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+  console.error(`❌ [API Error] ${req.method} ${req.originalUrl}:`, err?.message || err, err);
+  if (res.headersSent) return;
+  const status = Number(err?.status || err?.statusCode) || 500;
+  return res.status(status).json({ error: err?.message || 'Internal server error' });
 });

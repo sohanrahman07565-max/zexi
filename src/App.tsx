@@ -15,6 +15,8 @@ import { ToastContainer } from './components/ToastContainer';
 import { BotSwitcherModal } from './components/BotSwitcherModal';
 import { DynamicIslandHeader } from './components/DynamicIslandHeader';
 import { DesktopSidebar } from './components/DesktopSidebar';
+import { BotDocsPage } from './components/BotDocsPage';
+import { LiveServerConsole } from './components/LiveServerConsole';
 import { useTheme } from './hooks/useTheme';
 
 function resolveBotDisplayName(info: any, fallbackUsername?: string): string {
@@ -42,12 +44,15 @@ function resolveBotDisplayName(info: any, fallbackUsername?: string): string {
 export default function App() {
   const [currentUser, setCurrentUser] = useState<AdminUser | null>(null);
   const [sessionBotId, setSessionBotId] = useState<string>('main');
+  const [activeBotId, setActiveBotIdState] = useState<string>(() => api.getActiveBotId());
   const [authChecked, setAuthChecked] = useState(false);
   const [showSplash, setShowSplash] = useState(true);
   const [splashSwitched, setSplashSwitched] = useState(false);
   const [currentTab, setCurrentTab] = useState('dashboard');
   const [isBotSwitcherOpen, setIsBotSwitcherOpen] = useState(false);
   const { theme, cycleTheme } = useTheme();
+  const isDocsRoute =
+    typeof window !== 'undefined' && /^\/docs?\/?$/i.test(window.location.pathname);
 
   // Network Monitoring State (Wi-Fi / Mobile Data)
   const [isOnline, setIsOnline] = useState<boolean>(() => {
@@ -121,8 +126,10 @@ export default function App() {
       const urlBotId = getUrlBotId();
       if (urlBotId) {
         api.setActiveBotId(urlBotId);
+        setActiveBotIdState(urlBotId);
       } else if (!api.getToken()) {
         api.setActiveBotId('main');
+        setActiveBotIdState('main');
       }
 
       // Check for auth_token in URL query param (returned by Telegram OAuth callback)
@@ -148,6 +155,7 @@ export default function App() {
           api.clearToken();
         } else {
           setSessionBotId(activeSessBot);
+          setActiveBotIdState(api.getActiveBotId() || activeSessBot);
           setCurrentUser(meData.admin);
           await refreshAllData();
           return;
@@ -165,7 +173,9 @@ export default function App() {
         try {
           const tmaRes = await api.tmaLogin(tmaInitData);
           if (tmaRes?.admin) {
-            setSessionBotId(tmaRes.botId || tmaRes.admin.botId || 'main');
+            const nextSessBot = tmaRes.botId || tmaRes.admin.botId || 'main';
+            setSessionBotId(nextSessBot);
+            setActiveBotIdState(api.getActiveBotId() || nextSessBot);
             setCurrentUser(tmaRes.admin);
             await refreshAllData();
             return;
@@ -413,6 +423,18 @@ export default function App() {
     );
   }
 
+  if (isDocsRoute) {
+    return (
+      <>
+        <BotDocsPage
+          theme={theme}
+          onCycleTheme={cycleTheme}
+        />
+        <ToastContainer />
+      </>
+    );
+  }
+
   const splashOverlay = showSplash ? (
     <SplashScreen
       onSwitch={handleSplashSwitch}
@@ -433,7 +455,9 @@ export default function App() {
             design={design}
             isActive={!showSplash || splashSwitched}
             onSuccess={(admin) => {
-              setSessionBotId(admin.botId || api.getActiveBotId() || 'main');
+              const nextSess = admin.botId || api.getActiveBotId() || 'main';
+              setSessionBotId(nextSess);
+              setActiveBotIdState(api.getActiveBotId() || nextSess);
               setCurrentUser(admin);
               refreshAllData();
             }}
@@ -565,12 +589,16 @@ export default function App() {
         <BotSwitcherModal
           isOpen={isBotSwitcherOpen}
           onClose={() => setIsBotSwitcherOpen(false)}
-          onBotSwitched={() => {
+          onBotSwitched={(newBotId?: string) => {
+            setActiveBotIdState(newBotId || api.getActiveBotId());
             refreshAllData();
             fetchBotStatus();
           }}
           currentBotUsername={botDisplayName}
         />
+
+        {/* Floating Bottom-Right Console Toggle & Drawer */}
+        <LiveServerConsole activeBotId={activeBotId} />
 
         {/* Global Slide-Down Error & Success Toasts */}
         <ToastContainer />

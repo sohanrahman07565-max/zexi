@@ -232,6 +232,54 @@ export interface AIMemoryEntry {
   createdAt: string;
 }
 
+export interface LastAIErrorAttempt {
+  providerId?: string;
+  providerName: string;
+  provider: string;
+  model: string;
+  httpStatus?: number;
+  reason: string;
+}
+
+export interface LastAIErrorRecord {
+  id: string;
+  provider: string;
+  providerName: string;
+  model: string;
+  botId: string;
+  botLabel: string;
+  mode: 'chat' | 'tool-call' | '/ai' | 'voice' | 'test';
+  httpStatus?: number;
+  timestamp: string;
+  errorReason: string;
+  userPreview?: string;
+  attemptedProviders?: LastAIErrorAttempt[];
+}
+
+export type LiveLogLevel = 'info' | 'warn' | 'error';
+
+export interface LiveLogEntry {
+  seq: number;
+  id: string;
+  timestamp: string;
+  level: LiveLogLevel;
+  source: string;
+  botId?: string;
+  message: string;
+  stack?: string;
+}
+
+export interface InheritedMainAIInfo {
+  count: number;
+  providers: Array<{
+    id: string;
+    name: string;
+    provider: string;
+    model: string;
+    isOnline: boolean;
+  }>;
+}
+
 export interface AIConfigResponse {
   enabled: boolean;
   idleTimeoutMinutes: number;
@@ -243,6 +291,8 @@ export interface AIConfigResponse {
   sttApiKeyMasked?: string;
   hasSttKey?: boolean;
   sttModel?: string;
+  lastAiError?: LastAIErrorRecord | null;
+  inheritedFromMain?: InheritedMainAIInfo | null;
 }
 
 export interface AllowedChatEntry {
@@ -446,6 +496,62 @@ export interface GuestAccountRecord {
   lastUsedAt?: string;
   lastStatus?: 'ok' | 'auth_failed' | 'like_failed';
   lastMessage?: string;
+}
+
+export interface BotDocCommandItem {
+  command: string;
+  audience: 'All Users' | 'Admins' | 'Group Admins';
+  summary: string;
+}
+
+export interface BotDocRuleItem {
+  title: string;
+  detail: string;
+}
+
+export interface BotDocSection {
+  id: string;
+  title: string;
+  summary: string;
+  commands?: BotDocCommandItem[];
+  rules: BotDocRuleItem[];
+}
+
+export interface BotDocsLiveState {
+  botId: string;
+  botUsername: string;
+  botMode: string;
+  maintenanceMode: boolean;
+  forceSubEnabled: boolean;
+  forceJoinMode: 'auto_join' | 'request_only';
+  requiredChannelsCount: number;
+  autoApproveJoinRequests: boolean;
+  autoDeleteDeliveryEnabled: boolean;
+  deliveryTimeoutMinutes: number;
+  groupWarningLimit: number;
+  groupWarningMode: 'ban' | 'mute' | 'kick';
+  linkDeleteEnabled: boolean;
+  antiForwardEnabled: boolean;
+  banEnabled: boolean;
+  muteEnabled: boolean;
+  guestLikesEnabled: boolean;
+  aiEnabled: boolean;
+  aiIdleTimeoutMinutes: number;
+  aiMemoryRetentionDays: number;
+  activeItemsCount: number;
+  totalItemsCount: number;
+  templatesCount: number;
+  customEmojiCount: number;
+}
+
+export interface BotDocsSnapshot {
+  title: string;
+  subtitle: string;
+  generatedAt: string;
+  liveState: BotDocsLiveState;
+  customNotes: string;
+  customNotesUpdatedAt?: string;
+  sections: BotDocSection[];
 }
 
 const TOKEN_KEY = 'tg_admin_token';
@@ -1308,7 +1414,164 @@ export const api = {
     return data;
   },
 
-  async testAIProvider(providerId?: string): Promise<{ success: boolean; providerName?: string; modelUsed?: string; reply?: string; error?: string }> {
+  async getLastAIError(): Promise<{ success: boolean; lastAiError: LastAIErrorRecord | null }> {
+    const res = await authFetch('/api/ai-config/last-error');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load Last AI Error');
+    return data;
+  },
+
+  async clearLastAIError(): Promise<{ success: boolean; lastAiError: null }> {
+    const res = await authFetch('/api/ai-config/last-error', {
+      method: 'DELETE'
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to clear Last AI Error');
+    return data;
+  },
+
+  async getRecentLogs(options?: {
+    sinceSeq?: number;
+    limit?: number;
+    level?: 'all' | LiveLogLevel;
+    botId?: string;
+  }): Promise<{ success: boolean; botId?: string; latestSeq: number; entries: LiveLogEntry[] }> {
+    const targetBotId = (options?.botId || getActiveBotId() || 'main').trim() || 'main';
+    const params = new URLSearchParams();
+    params.set('bot_id', targetBotId);
+    if (options?.sinceSeq) params.set('sinceSeq', String(options.sinceSeq));
+    if (options?.limit) params.set('limit', String(options.limit));
+    if (options?.level && options.level !== 'all') params.set('level', options.level);
+    const qs = params.toString();
+    const res = await authFetch(`/api/logs/recent${qs ? `?${qs}` : ''}`, {
+      headers: { 'x-bot-id': targetBotId }
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to fetch server logs');
+    return data;
+  },
+
+  async clearLiveLogs(botId?: string): Promise<{ success: boolean; botId?: string; cleared: number; latestSeq: number }> {
+    const targetBotId = (botId || getActiveBotId() || 'main').trim() || 'main';
+    const res = await authFetch(`/api/logs/clear?bot_id=${encodeURIComponent(targetBotId)}`, {
+      method: 'POST',
+      headers: { 'x-bot-id': targetBotId }
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to clear server logs');
+    return data;
+  },
+
+  async streamLiveLogs(options: {
+    botId?: string;
+    sinceSeq?: number;
+    signal: AbortSignal;
+    onOpen?: () => void;
+    onInit?: (payload: { botId?: string; connectedAt: string; latestSeq: number; entries: LiveLogEntry[] }) => void;
+    onLog?: (entry: LiveLogEntry) => void;
+    onCleared?: (payload: { botId?: string; latestSeq: number }) => void;
+    onError?: (err: Error) => void;
+  }): Promise<void> {
+    const targetBotId = (options.botId || getActiveBotId() || 'main').trim() || 'main';
+    const params = new URLSearchParams();
+    params.set('bot_id', targetBotId);
+    if (options.sinceSeq && options.sinceSeq > 0) {
+      params.set('sinceSeq', String(options.sinceSeq));
+    }
+    const qs = params.toString();
+    const res = await authFetch(`/api/logs/stream${qs ? `?${qs}` : ''}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'text/event-stream',
+        'x-no-compression': '1',
+        'x-bot-id': targetBotId
+      },
+      signal: options.signal
+    });
+
+    if (!res.ok || !res.body) {
+      let msg = `Stream failed (HTTP ${res.status})`;
+      try {
+        const errJson = await res.json();
+        if (errJson?.error) msg = errJson.error;
+      } catch {}
+      const err = new Error(msg);
+      options.onError?.(err);
+      throw err;
+    }
+
+    options.onOpen?.();
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let currentEvent = 'message';
+    let currentDataLines: string[] = [];
+
+    const dispatchEvent = () => {
+      if (currentDataLines.length === 0) {
+        currentEvent = 'message';
+        return;
+      }
+      const rawData = currentDataLines.join('\n');
+      const evtName = currentEvent;
+      currentEvent = 'message';
+      currentDataLines = [];
+      try {
+        const parsed = JSON.parse(rawData);
+        if (evtName === 'init') {
+          options.onInit?.(parsed);
+        } else if (evtName === 'log') {
+          options.onLog?.(parsed);
+        } else if (evtName === 'cleared') {
+          options.onCleared?.(parsed);
+        }
+      } catch {}
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let nlIdx = buffer.indexOf('\n');
+        while (nlIdx !== -1) {
+          const rawLine = buffer.slice(0, nlIdx).replace(/\r$/, '');
+          buffer = buffer.slice(nlIdx + 1);
+          if (rawLine === '') {
+            dispatchEvent();
+          } else if (rawLine.startsWith(':')) {
+            // SSE heartbeat comment
+          } else if (rawLine.startsWith('event:')) {
+            currentEvent = rawLine.slice(6).trim() || 'message';
+          } else if (rawLine.startsWith('data:')) {
+            currentDataLines.push(rawLine.slice(5).trimStart());
+          }
+          nlIdx = buffer.indexOf('\n');
+        }
+      }
+      dispatchEvent();
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        const streamErr = err instanceof Error ? err : new Error(String(err || 'Stream disconnected'));
+        options.onError?.(streamErr);
+        throw streamErr;
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {}
+    }
+  },
+
+  async testAIProvider(providerId?: string): Promise<{
+    success: boolean;
+    providerName?: string;
+    modelUsed?: string;
+    reply?: string;
+    error?: string;
+    lastAiError?: LastAIErrorRecord | null;
+  }> {
     const res = await authFetch('/api/ai-config/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1459,18 +1722,39 @@ export const api = {
     mediaUrl?: string;
     pinMessage?: boolean;
     targetUserIds?: string[] | string;
-  }): Promise<{ success: boolean; total: number; sent: number; failed: number; message: string }> {
+  }): Promise<{
+    success: boolean;
+    total: number;
+    sent: number;
+    failed: number;
+    timedOut?: boolean;
+    cancelled?: number;
+    durationMs?: number;
+    message: string;
+  }> {
     const isFormData = payload instanceof FormData;
-    const res = await authFetch('/api/broadcast', {
-      method: 'POST',
-      ...(isFormData ? { body: payload } : {
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      })
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to send broadcast');
-    return data;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 75_000);
+    try {
+      const res = await authFetch('/api/broadcast', {
+        method: 'POST',
+        signal: controller.signal,
+        ...(isFormData ? { body: payload } : {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to send broadcast');
+      return data;
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        throw new Error('Broadcast request timed out after 1 minute.');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
   },
 
   async sendTestBroadcast(payload: FormData | {
@@ -1943,6 +2227,30 @@ export const api = {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to delete guest account');
+    return data;
+  },
+
+  async getBotDocs(botIdOverride?: string): Promise<{ success: boolean; docs: BotDocsSnapshot }> {
+    const resolvedBotId = (botIdOverride || getUrlBotId() || getActiveBotId() || 'main').trim() || 'main';
+    const headers: Record<string, string> = { 'x-bot-id': resolvedBotId };
+    const qs = resolvedBotId !== 'main' ? `?bot_id=${encodeURIComponent(resolvedBotId)}` : '';
+    const res = await fetch(`/api/docs${qs}`, {
+      headers,
+      cache: 'no-store'
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load bot system documentation');
+    return data;
+  },
+
+  async updateBotDocs(customNotes: string): Promise<{ success: boolean; docs: BotDocsSnapshot }> {
+    const res = await authFetch('/api/docs', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customNotes })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to save bot system documentation');
     return data;
   }
 };

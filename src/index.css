@@ -958,3 +958,216 @@
   box-shadow: 0 10px 26px -8px rgba(0, 0, 0, 0.55);
   color: #ffffff;
 }
+
+/* Scoped dark terminal casing for LiveServerConsole (preserved across Light / Dark / Evening themes) */
+.app-theme-shell .live-console-shell,
+:root[data-theme="light"] .app-theme-shell .live-console-shell {
+  background-color: #1e2127;
+  border-color: #333945;
+  color: #abb2bf;
+}
+
+.app-theme-shell .live-console-shell .live-console-header,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-header {
+  background-color: #282c34;
+  border-color: #333945;
+}
+
+.app-theme-shell .live-console-shell .live-console-dot-r,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-dot-r {
+  background-color: #ff5f57;
+}
+
+.app-theme-shell .live-console-shell .live-console-dot-y,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-dot-y {
+  background-color: #febc2e;
+}
+
+.app-theme-shell .live-console-shell .live-console-dot-g,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-dot-g {
+  background-color: #28c840;
+}
+
+@keyframes liveConsoleDotWave {
+  0%, 60%, 100% {
+    transform: translateY(0);
+  }
+  30% {
+    transform: translateY(-1.75px);
+  }
+}
+
+.live-console-dots-active .live-console-dot {
+  animation: liveConsoleDotWave 2.1s ease-in-out infinite;
+  will-change: transform;
+}
+
+.live-console-dots-active .live-console-dot-r {
+  animation-delay: 0s;
+}
+
+.live-console-dots-active .live-console-dot-y {
+  animation-delay: 0.22s;
+}
+
+.live-console-dots-active .live-console-dot-g {
+  animation-delay: 0.44s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-console-dots-active .live-console-dot {
+    animation: none;
+  }
+}
+
+.app-theme-shell .live-console-shell .live-console-body,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-body {
+  background-color: #1e2127;
+}
+
+.app-theme-shell .live-console-shell .live-console-body::-webkit-scrollbar {
+  width: 6px;
+}
+
+.app-theme-shell .live-console-shell .live-console-body::-webkit-scrollbar-thumb {
+  background-color: #333945;
+  border-radius: 3px;
+}
+
+.app-theme-shell .live-console-shell .live-console-row,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-row {
+  padding: 3px 12px 3px 10px;
+  border-left: 2px solid transparent;
+  line-height: 1.5;
+}
+
+.app-theme-shell .live-console-shell .live-console-row:hover,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-row:hover {
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+.app-theme-shell .live-console-shell .live-console-row-warn,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-row-warn {
+  border-left-color: #e5c07b;
+  background-color: rgba(229, 192, 123, 0.07);
+}
+
+.app-theme-shell .live-console-shell .live-console-row-error,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-row-error {
+  border-left-color: #e06c75;
+  background-color: rgba(224, 108, 117, 0.08);
+}
+
+.app-theme-shell .live-console-shell .live-console-grid {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+}
+
+.app-theme-shell .live-console-shell .live-console-pre {
+  margin: 0;
+  font: inherit;
+  white-space: pre-wrap;
+  word-break: break-word;
+  min-width: 0;
+}
+
+.app-theme-shell .live-console-shell .live-console-stack,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-stack {
+  background-color: rgba(224, 108, 117, 0.08);
+  border-color: rgba(224, 108, 117, 0.25);
+  color: #f8b4ba;
+}
+
+.app-theme-shell .live-console-shell .live-console-ctrl,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-ctrl {
+  background-color: #1e2127;
+  border-color: #333945;
+  color: #abb2bf;
+}
+
+.app-theme-shell .live-console-shell .live-console-title,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-title {
+  color: #abb2bf;
+}
+
+.app-theme-shell .live-console-shell .live-console-time,
+.app-theme-shell .live-console-shell .live-console-empty,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-time,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-empty {
+  color: #6b7382;
+}
+
+.app-theme-shell .live-console-shell .live-console-source,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-source {
+  color: #61afef;
+}
+
+.app-theme-shell .live-console-shell .live-console-msg-info,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-msg-info {
+  color: #abb2bf;
+}
+
+.app-theme-shell .live-console-shell .live-console-msg-warn,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-msg-warn {
+  color: #e5c07b;
+}
+
+.app-theme-shell .live-console-shell .live-console-msg-error,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-msg-error {
+  color: #e06c75;
+}
+
+.app-theme-shell .live-console-shell .live-console-lvl-info,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-lvl-info {
+  color: #61afef;
+}
+
+.app-theme-shell .live-console-shell .live-console-lvl-warn,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-lvl-warn {
+  color: #e5c07b;
+}
+
+.app-theme-shell .live-console-shell .live-console-lvl-error,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-lvl-error {
+  color: #e06c75;
+}
+
+
+.app-theme-shell .live-console-shell .live-console-syn-key,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-syn-key {
+  color: #e06c75;
+}
+
+.app-theme-shell .live-console-shell .live-console-syn-str,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-syn-str {
+  color: #98c379;
+}
+
+.app-theme-shell .live-console-shell .live-console-syn-num,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-syn-num {
+  color: #d19a66;
+}
+
+.app-theme-shell .live-console-shell .live-console-syn-kw,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-syn-kw {
+  color: #c678dd;
+}
+
+.app-theme-shell .live-console-shell .live-console-syn-punct,
+:root[data-theme="light"] .app-theme-shell .live-console-shell .live-console-syn-punct {
+  color: #5c6370;
+}
+
+.app-theme-shell .live-console-fab,
+:root[data-theme="light"] .app-theme-shell .live-console-fab {
+  background-color: #282c34;
+  border-color: #3e4451;
+  color: #e2e8f0;
+}
+
+.app-theme-shell .live-console-badge,
+:root[data-theme="light"] .app-theme-shell .live-console-badge {
+  background-color: #ef4444;
+}

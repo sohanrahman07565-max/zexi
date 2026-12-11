@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>রিয়েল-টাইম কনসোল</title>
+<style>
+  :root {
+    --bg: #1e2127;
+    --bar: #282c34;
+    --line: #333945;
+    --text: #abb2bf;
+    --dim: #5c6370;
+    --key: #e06c75;
+    --str: #98c379;
+    --num: #d19a66;
+    --kw: #c678dd;
+    --info: #61afef;
+    --warn: #e5c07b;
+    --err: #e06c75;
+    --page: #eef0f3;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--page); font-family: system-ui, sans-serif; display: flex; flex-direction: column; }
+  .demo-page { flex: 1; padding: 24px; color: #46566a; }
+
+  .console {
+    background: var(--bg); color: var(--text);
+    font-family: "JetBrains Mono", "Fira Code", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 13px; display: flex; flex-direction: column;
+    height: 240px; transition: height .25s ease;
+    border-radius: 12px 12px 0 0; overflow: hidden;
+    box-shadow: 0 -6px 24px rgba(0,0,0,.18);
+  }
+  .console.collapsed { height: 40px; }
+  .console.tall { height: 70vh; }
+
+  .bar {
+    display: flex; align-items: center; height: 40px; padding: 0 14px; gap: 14px;
+    background: var(--bar); border-bottom: 1px solid var(--line); flex-shrink: 0;
+  }
+  .dots { display: flex; gap: 8px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; border: 0; padding: 0; cursor: pointer; position: relative; }
+  .dot.r { background: #ff5f57; } .dot.y { background: #febc2e; } .dot.g { background: #28c840; }
+  .dot:hover { filter: brightness(1.15); }
+  .dot:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+  .dots:hover .dot::after {
+    content: attr(data-i); position: absolute; inset: 0; display: grid; place-items: center;
+    font-size: 9px; font-weight: 700; color: rgba(0,0,0,.55); line-height: 1;
+  }
+  .title { flex: 1; text-align: center; color: var(--dim); font-size: 12px; }
+  .live { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; min-width: 70px; justify-content: flex-end; }
+  .live i { width: 7px; height: 7px; border-radius: 50%; background: #28c840; animation: pulse 1.8s infinite; }
+  .console.paused .live i { background: var(--dim); animation: none; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(40,200,64,.6); } 70%,100% { box-shadow: 0 0 0 7px rgba(40,200,64,0); } }
+
+  .body { flex: 1; overflow-y: auto; padding: 6px 0; }
+  .body::-webkit-scrollbar { width: 8px; }
+  .body::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+
+  .log { display: grid; grid-template-columns: 22px 1fr auto; gap: 4px; padding: 3px 14px 3px 10px;
+         line-height: 1.55; border-left: 2px solid transparent; }
+  .log:hover { background: rgba(255,255,255,.03); }
+  .log .ic { color: var(--dim); text-align: center; user-select: none; }
+  .log pre { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
+  .log .t { color: var(--dim); font-size: 11px; padding-top: 2px; }
+  .log.warn { border-left-color: var(--warn); background: rgba(229,192,123,.07); } .log.warn .ic { color: var(--warn); }
+  .log.error { border-left-color: var(--err); background: rgba(224,108,117,.08); } .log.error .ic { color: var(--err); }
+  .log.info .ic { color: var(--info); }
+  .log.new { animation: flash .5s ease-out; }
+  @keyframes flash { from { background: rgba(97,175,239,.18); } }
+
+  .k { color: var(--key); } .s { color: var(--str); } .n { color: var(--num); }
+  .b { color: var(--kw); } .p { color: var(--dim); }
+  .empty { padding: 14px; color: var(--dim); }
+  .empty::before { content: "> "; color: var(--str); }
+
+  @media (max-width: 520px) { .log .t { display: none; } .log { grid-template-columns: 22px 1fr; } }
+  @media (prefers-reduced-motion: reduce) { .console, .live i, .log.new { animation: none; transition: none; } }
+</style>
+</head>
+<body>
+
+<div class="demo-page">আপনার ওয়েবসাইটের কনটেন্ট এখানে।</div>
+
+<section class="console" id="console" aria-label="কনসোল">
+  <div class="bar">
+    <div class="dots">
+      <button class="dot r" id="bClear" data-i="×" title="লগ মুছুন" aria-label="লগ মুছুন"></button>
+      <button class="dot y" id="bMin" data-i="−" title="ছোট/বড় করুন" aria-label="ছোট বা বড় করুন"></button>
+      <button class="dot g" id="bMax" data-i="+" title="পুরো বড় করুন" aria-label="পুরো বড় করুন"></button>
+    </div>
+    <div class="title" id="title">console — ০ লগ</div>
+    <button class="live" id="bPause" style="background:none;border:0;cursor:pointer;font:inherit" title="থামান / চালু করুন"><i></i><span id="liveTxt">লাইভ</span></button>
+  </div>
+  <div class="body" id="body" role="log" aria-live="polite">
+    <div class="empty" id="empty">লগের অপেক্ষায়…</div>
+  </div>
+</section>
+
+<script>
+(function () {
+  const root = document.getElementById('console');
+  const body = document.getElementById('body');
+  const titleEl = document.getElementById('title');
+  const liveTxt = document.getElementById('liveTxt');
+  let emptyEl = document.getElementById('empty');
+  const MAX = 300;
+  let paused = false, total = 0, queue = [];
+  const bn = n => String(n).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[d]);
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  // JSON/কোডের মতো সিনট্যাক্স হাইলাইট
+  function highlight(json) {
+    return esc(json).replace(
+      /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null|undefined)\b|(-?\d+\.?\d*(?:[eE][+-]?\d+)?)|([{}\[\],])/g,
+      (m, str, colon, kw, num, punct) => {
+        if (str) return colon ? '<span class="k">' + str + '</span><span class="p">:</span>' : '<span class="s">' + str + '</span>';
+        if (kw) return '<span class="b">' + kw + '</span>';
+        if (num) return '<span class="n">' + num + '</span>';
+        if (punct) return '<span class="p">' + punct + '</span>';
+        return m;
+      });
+  }
+
+  function fmt(v) {
+    if (typeof v === 'string') return esc(v);
+    if (v instanceof Error) return '<span class="k">' + esc(v.stack || v.name + ': ' + v.message) + '</span>';
+    if (v === undefined) return '<span class="b">undefined</span>';
+    if (typeof v === 'function') return '<span class="b">ƒ</span> ' + esc(v.name || 'anonymous') + '()';
+    if (typeof v === 'number' || typeof v === 'boolean' || v === null) return highlight(String(v));
+    try {
+      const seen = new WeakSet();
+      const json = JSON.stringify(v, (k, x) => {
+        if (typeof x === 'object' && x !== null) { if (seen.has(x)) return '[Circular]'; seen.add(x); }
+        if (typeof x === 'function') return 'ƒ ' + (x.name || 'anonymous');
+        if (typeof x === 'bigint') return x.toString() + 'n';
+        return x;
+      }, 2);
+      return highlight(json);
+    } catch (e) { return esc(String(v)); }
+  }
+
+  const icons = { log: '›', info: 'ℹ', warn: '⚠', error: '✕' };
+
+  function add(level, args) {
+    if (paused) { queue.push([level, args]); return; }
+    if (emptyEl && emptyEl.parentNode) emptyEl.remove();
+    const row = document.createElement('div');
+    row.className = 'log new ' + (level === 'log' ? '' : level);
+    row.innerHTML = '<span class="ic">' + icons[level] + '</span><pre>' +
+      args.map(fmt).join(' ') + '</pre><span class="t">' +
+      new Date().toLocaleTimeString('en-GB') + '</span>';
+    const stick = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+    body.appendChild(row);
+    while (body.children.length > MAX) body.firstChild.remove();
+    total++;
+    titleEl.textContent = 'console — ' + bn(total) + ' লগ';
+    if (stick) body.scrollTop = body.scrollHeight;
+  }
+
+  // আসল ব্রাউজার console ধরা (রিয়েল-টাইম)
+  ['log', 'info', 'warn', 'error'].forEach(k => {
+    const orig = console[k].bind(console);
+    console[k] = (...a) => { orig(...a); add(k, a); };
+  });
+  window.addEventListener('error', e => add('error', [e.message + ' (' + (e.filename || '').split('/').pop() + ':' + e.lineno + ')']));
+  window.addEventListener('unhandledrejection', e => add('error', ['Unhandled Promise: ' + (e.reason && e.reason.message || e.reason)]));
+
+  // নিয়ন্ত্রণ: 🔴 মুছুন, 🟡 ছোট/বড়, 🟢 পুরো বড়
+  document.getElementById('bClear').onclick = () => {
+    body.innerHTML = ''; total = 0; titleEl.textContent = 'console — ০ লগ';
+    body.appendChild(emptyEl);
+  };
+  document.getElementById('bMin').onclick = () => { root.classList.remove('tall'); root.classList.toggle('collapsed'); };
+  document.getElementById('bMax').onclick = () => { root.classList.remove('collapsed'); root.classList.toggle('tall'); };
+  document.getElementById('bPause').onclick = () => {
+    paused = !paused;
+    root.classList.toggle('paused', paused);
+    liveTxt.textContent = paused ? 'থামানো' : 'লাইভ';
+    if (!paused) { const q = queue; queue = []; q.forEach(x => add(x[0], x[1])); }
+  };
+
+  // ডেমো: এগুলো আসল console.log কল, নিজের কোডে একইভাবে লিখলেই এখানে দেখা যাবে
+  const steps = [
+    () => console.log('পেজ লোড হয়েছে'),
+    () => console.info('সার্ভারের সাথে সংযোগ হয়েছে'),
+    () => console.log({ user: { id: 42, name: 'রাহিম', active: true, roles: ['admin', 'editor'] }, token: null }),
+    () => console.warn('ছবি লোড হতে বেশি সময় নিচ্ছে'),
+    () => console.log([1, 2.5, 'তিন', false]),
+    () => console.error(new Error('API থেকে ৪০৪: /api/notifications'))
+  ];
+  let i = 0;
+  const timer = setInterval(() => { steps[i](); if (++i >= steps.length) clearInterval(timer); }, 1100);
+})();
+</script>
+</body>
+</html>

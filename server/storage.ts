@@ -251,6 +251,32 @@ export interface AIMemoryEntry {
   createdAt: string;
 }
 
+export interface LastAIErrorAttempt {
+  providerId?: string;
+  provider: string;
+  providerName: string;
+  model: string;
+  httpStatus?: number;
+  reason: string;
+}
+
+export interface LastAIErrorRecord {
+  id: string;
+  timestamp: string;
+  botId: string;
+  botLabel?: string;
+  providerId?: string;
+  provider: string;
+  providerName?: string;
+  model?: string;
+  mode: 'chat' | 'tool-call' | '/ai' | 'voice' | 'test';
+  httpStatus?: number;
+  errorReason: string;
+  attempts?: number;
+  attemptedProviders?: LastAIErrorAttempt[];
+  userPreview?: string;
+}
+
 export interface AIConfig {
   enabled: boolean;
   idleTimeoutMinutes: number;
@@ -261,6 +287,7 @@ export interface AIConfig {
   sttEndpoint?: string;
   sttApiKey?: string;
   sttModel?: string;
+  lastAiError?: LastAIErrorRecord | null;
 }
 
 export interface AllowedChatEntry {
@@ -590,6 +617,12 @@ export interface PendingModerationActionRecord {
   createdAt: number;
 }
 
+export interface BotDocsConfig {
+  customNotes: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface AppDatabase {
   items: ItemRecord[];
   templates: Record<string, MessageTemplate>;
@@ -620,6 +653,7 @@ export interface AppDatabase {
   guestAccounts?: FreeFireGuestAccountRecord[];
   hourlyDeliveries?: Record<string, number>;
   aiMemory?: AIMemoryEntry[];
+  botDocs?: BotDocsConfig;
   uploadedFilesIndex?: Record<string, {
     id: string;
     fileName: string;
@@ -1185,6 +1219,7 @@ export class SharedStorageService {
       guestAccounts: [],
       hourlyDeliveries: {},
       aiMemory: [],
+      botDocs: { customNotes: '' },
       design: { ...DEFAULT_DESIGN },
       settings: { ...DEFAULT_SETTINGS },
       backupServer: { ...DEFAULT_BACKUP_SERVER_CONFIG }
@@ -1698,6 +1733,13 @@ export class SharedStorageService {
       aiMemory: Array.isArray(loadedData.aiMemory)
         ? loadedData.aiMemory.filter((e: any) => e && typeof e === 'object' && typeof e.summary === 'string' && typeof e.createdAt === 'string')
         : (Array.isArray(this.db.aiMemory) ? this.db.aiMemory : []),
+      botDocs: (loadedData.botDocs && typeof loadedData.botDocs === 'object')
+        ? {
+            customNotes: String(loadedData.botDocs.customNotes || ''),
+            ...(loadedData.botDocs.updatedAt ? { updatedAt: String(loadedData.botDocs.updatedAt) } : {}),
+            ...(loadedData.botDocs.updatedBy ? { updatedBy: String(loadedData.botDocs.updatedBy) } : {})
+          }
+        : (this.db.botDocs || { customNotes: '' }),
       design: { ...DEFAULT_DESIGN, ...(loadedData.design || {}) },
       settings: {
         ...DEFAULT_SETTINGS,
@@ -1751,7 +1793,8 @@ export class SharedStorageService {
               providers: Array.isArray(loadedData.settings.aiConfig.providers) ? loadedData.settings.aiConfig.providers : [],
               ...(loadedData.settings.aiConfig.sttEndpoint ? { sttEndpoint: String(loadedData.settings.aiConfig.sttEndpoint).trim() } : {}),
               ...(loadedData.settings.aiConfig.sttApiKey ? { sttApiKey: String(loadedData.settings.aiConfig.sttApiKey).trim() } : {}),
-              ...(loadedData.settings.aiConfig.sttModel ? { sttModel: String(loadedData.settings.aiConfig.sttModel).trim() } : {})
+              ...(loadedData.settings.aiConfig.sttModel ? { sttModel: String(loadedData.settings.aiConfig.sttModel).trim() } : {}),
+              ...(loadedData.settings.aiConfig.lastAiError ? { lastAiError: this.sanitizeLastAIErrorRecord(loadedData.settings.aiConfig.lastAiError) } : {})
             }
           : {
               enabled: true,
@@ -3566,7 +3609,10 @@ export class SharedStorageService {
             providers: Array.isArray(settings.aiConfig.providers) ? settings.aiConfig.providers : [],
             ...(settings.aiConfig.sttEndpoint ? { sttEndpoint: String(settings.aiConfig.sttEndpoint).trim() } : {}),
             ...(settings.aiConfig.sttApiKey ? { sttApiKey: String(settings.aiConfig.sttApiKey).trim() } : {}),
-            ...(settings.aiConfig.sttModel ? { sttModel: String(settings.aiConfig.sttModel).trim() } : {})
+            ...(settings.aiConfig.sttModel ? { sttModel: String(settings.aiConfig.sttModel).trim() } : {}),
+            ...(settings.aiConfig.lastAiError !== undefined
+              ? (settings.aiConfig.lastAiError ? { lastAiError: this.sanitizeLastAIErrorRecord(settings.aiConfig.lastAiError) } : {})
+              : (this.db.settings.aiConfig?.lastAiError ? { lastAiError: this.db.settings.aiConfig.lastAiError } : {}))
           }
         : (this.db.settings.aiConfig || {
             enabled: true,
@@ -3864,6 +3910,96 @@ export class SharedStorageService {
     this.db.aiMemory = [];
     await this.persist(true);
     return count;
+  }
+
+  private sanitizeLastAIErrorRecord(raw: Partial<LastAIErrorRecord> | null | undefined): LastAIErrorRecord {
+    const cleanMode = raw?.mode;
+    const mode: LastAIErrorRecord['mode'] =
+      cleanMode === 'tool-call' || cleanMode === '/ai' || cleanMode === 'voice' || cleanMode === 'test'
+        ? cleanMode
+        : 'chat';
+    const rawStatus = Number(raw?.httpStatus);
+    const httpStatus = Number.isFinite(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? Math.round(rawStatus) : undefined;
+    const rawAttempts = Number(raw?.attempts);
+    const attempts = Number.isFinite(rawAttempts) && rawAttempts >= 0 ? Math.round(rawAttempts) : undefined;
+    const attemptedProviders = Array.isArray(raw?.attemptedProviders)
+      ? raw!.attemptedProviders
+          .filter((a) => a && typeof a === 'object')
+          .slice(0, 20)
+          .map((a) => {
+            const st = Number(a.httpStatus);
+            return {
+              ...(a.providerId ? { providerId: String(a.providerId).trim().slice(0, 80) } : {}),
+              provider: String(a.provider || 'unknown').trim().slice(0, 40) || 'unknown',
+              providerName: this.sanitizeAIMemoryText(a.providerName || a.provider || 'Provider', 80) || 'Provider',
+              model: this.sanitizeAIMemoryText(a.model || 'unknown', 120) || 'unknown',
+              ...(Number.isFinite(st) && st >= 100 && st <= 599 ? { httpStatus: Math.round(st) } : {}),
+              reason: this.sanitizeAIMemoryText(a.reason || 'Unknown error', 500) || 'Unknown error'
+            };
+          })
+      : undefined;
+
+    return {
+      id: String(raw?.id || `aierr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`).slice(0, 80),
+      timestamp: typeof raw?.timestamp === 'string' && raw.timestamp ? raw.timestamp : new Date().toISOString(),
+      botId: String(raw?.botId || this.botId || 'main').trim().slice(0, 80) || 'main',
+      ...(raw?.botLabel ? { botLabel: this.sanitizeAIMemoryText(raw.botLabel, 80) } : {}),
+      ...(raw?.providerId ? { providerId: String(raw.providerId).trim().slice(0, 80) } : {}),
+      provider: String(raw?.provider || 'unknown').trim().slice(0, 40) || 'unknown',
+      ...(raw?.providerName ? { providerName: this.sanitizeAIMemoryText(raw.providerName, 80) } : {}),
+      ...(raw?.model ? { model: this.sanitizeAIMemoryText(raw.model, 120) } : {}),
+      mode,
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
+      errorReason: this.sanitizeAIMemoryText(raw?.errorReason || 'AI provider request failed', 1000) || 'AI provider request failed',
+      ...(attempts !== undefined ? { attempts } : {}),
+      ...(attemptedProviders && attemptedProviders.length > 0 ? { attemptedProviders } : {}),
+      ...(raw?.userPreview ? { userPreview: this.sanitizeAIMemoryText(raw.userPreview, 140) } : {})
+    };
+  }
+
+  public async getLastAIError(): Promise<LastAIErrorRecord | null> {
+    await this.loadLatest(false);
+    return this.db.settings?.aiConfig?.lastAiError || null;
+  }
+
+  public async recordLastAIError(
+    input: Omit<LastAIErrorRecord, 'id' | 'timestamp' | 'botId'> & { botId?: string; timestamp?: string; id?: string }
+  ): Promise<LastAIErrorRecord> {
+    await this.loadLatest(false);
+    const entry = this.sanitizeLastAIErrorRecord({
+      ...input,
+      id: input.id || `aierr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: input.timestamp || new Date().toISOString(),
+      botId: input.botId || this.botId || 'main'
+    });
+    const currentAI: AIConfig = this.db.settings?.aiConfig || {
+      enabled: true,
+      idleTimeoutMinutes: 3,
+      memoryRetentionDays: 7,
+      systemPrompt: '',
+      instructions: [],
+      providers: []
+    };
+    this.db.settings = {
+      ...this.db.settings,
+      aiConfig: {
+        ...currentAI,
+        lastAiError: entry
+      }
+    };
+    await this.persist(true);
+    return entry;
+  }
+
+  public async clearLastAIError(): Promise<void> {
+    await this.loadLatest(false);
+    if (!this.db.settings?.aiConfig?.lastAiError) return;
+    const { lastAiError: _removed, ...restAI } = this.db.settings.aiConfig;
+    this.db.settings = {
+      ...this.db.settings,
+      aiConfig: restAI
+    };
+    await this.persist(true);
   }
 
   // --- Chat Whitelist / Ignore Guard ---
@@ -6889,6 +7025,29 @@ export class SharedStorageService {
       delete this.db.pendingModerationActions[cleanToken];
       await this.persist(true);
     }
+  }
+
+  public async getBotDocs(): Promise<BotDocsConfig> {
+    await this.loadLatest(false);
+    const docs = this.db.botDocs;
+    return {
+      customNotes: String(docs?.customNotes || ''),
+      ...(docs?.updatedAt ? { updatedAt: docs.updatedAt } : {}),
+      ...(docs?.updatedBy ? { updatedBy: docs.updatedBy } : {})
+    };
+  }
+
+  public async updateBotDocs(customNotes: string, updatedBy?: string): Promise<BotDocsConfig> {
+    await this.loadLatest(true);
+    const cleanNotes = String(customNotes || '').slice(0, 12000).trim();
+    const nextDocs: BotDocsConfig = {
+      customNotes: cleanNotes,
+      updatedAt: new Date().toISOString(),
+      ...(updatedBy ? { updatedBy: String(updatedBy).slice(0, 120) } : {})
+    };
+    this.db.botDocs = nextDocs;
+    await this.persist(true);
+    return { ...nextDocs };
   }
 }
 

@@ -1076,27 +1076,109 @@ export class ImageUrlBotEngine {
       } else if (session.state === 'awaiting_admin_broadcast') {
         if (await isAdminUser(msg.from)) {
           const userIds = Object.keys(store.users);
-          let sent = 0;
-          let failed = 0;
-          for (const targetUid of userIds) {
-            try {
-              const r = await callTelegramApi('sendMessage', {
-                chat_id: targetUid,
-                text: rawText
-              });
-              if (r?.ok) sent++;
-              else failed++;
-            } catch {
-              failed++;
-            }
-          }
           this.clearSession(store, chatId);
           storeDirty = true;
-          await sendScreen(
-            chatId,
-            `<b>📢 Broadcast Complete</b>\n\n✅ <b>Delivered:</b> ${sent}\n⚠️ <b>Failed:</b> ${failed}`,
-            [[btn('Admin Panel', 'admin:panel'), btn('Back to Menu', 'menu')]]
-          );
+          await commit();
+
+          const runImageBotBroadcast = async () => {
+            if (userIds.length === 0) {
+              return { total: 0, sent: 0, failed: 0, timedOut: false, cancelled: 0 };
+            }
+            const TIMEOUT_MS = 60_000;
+            const startedAt = Date.now();
+            const deadlineAt = startedAt + TIMEOUT_MS;
+            let deadlineReached = false;
+            let resolveDeadline!: () => void;
+            const deadlinePromise = new Promise<void>((resolve) => {
+              resolveDeadline = resolve;
+            });
+            const timer = setTimeout(() => {
+              deadlineReached = true;
+              resolveDeadline();
+            }, TIMEOUT_MS);
+
+            const status: Array<'pending' | 'sent' | 'failed'> = new Array(userIds.length).fill('pending');
+            try {
+              const CONCURRENCY = 8;
+              for (let i = 0; i < userIds.length; i += CONCURRENCY) {
+                if (deadlineReached || Date.now() >= deadlineAt) break;
+                const end = Math.min(i + CONCURRENCY, userIds.length);
+                const indices: number[] = [];
+                for (let idx = i; idx < end; idx++) indices.push(idx);
+
+                await Promise.race([
+                  Promise.all(
+                    indices.map(async (idx) => {
+                      if (deadlineReached || Date.now() >= deadlineAt) return;
+                      try {
+                        const r = await Promise.race([
+                          callTelegramApi('sendMessage', {
+                            chat_id: userIds[idx],
+                            text: rawText
+                          }),
+                          deadlinePromise.then(() => null)
+                        ]);
+                        if (r?.ok) status[idx] = 'sent';
+                        else if (!deadlineReached) status[idx] = 'failed';
+                      } catch {
+                        if (!deadlineReached) status[idx] = 'failed';
+                      }
+                    })
+                  ),
+                  deadlinePromise
+                ]);
+              }
+            } finally {
+              clearTimeout(timer);
+            }
+
+            let sent = 0;
+            let failed = 0;
+            let cancelled = 0;
+            for (const s of status) {
+              if (s === 'sent') sent++;
+              else {
+                if (s === 'pending') cancelled++;
+                failed++;
+              }
+            }
+            return { total: userIds.length, sent, failed, timedOut: cancelled > 0, cancelled };
+          };
+
+          const broadcastPromise = runImageBotBroadcast();
+          const raceOutcome = await Promise.race([
+            broadcastPromise.then((res) => ({ done: true as const, res })),
+            new Promise<{ done: false }>((resolve) => {
+              const t = setTimeout(() => resolve({ done: false }), 1500);
+              if (typeof (t as any).unref === 'function') (t as any).unref();
+            })
+          ]);
+
+          if (raceOutcome.done) {
+            const { sent, failed, timedOut, cancelled } = raceOutcome.res;
+            await sendScreen(
+              chatId,
+              timedOut
+                ? `<b>⏰ Broadcast Stopped (1-Minute Timeout)</b>\n\n✅ <b>Delivered:</b> ${sent}\n❌ <b>Failed:</b> ${failed} <i>(${cancelled} cancelled on timeout)</i>`
+                : `<b>📢 Broadcast Complete</b>\n\n✅ <b>Delivered:</b> ${sent}\n⚠️ <b>Failed:</b> ${failed}`,
+              [[btn('Admin Panel', 'admin:panel'), btn('Back to Menu', 'menu')]]
+            );
+          } else {
+            await sendScreen(
+              chatId,
+              `<b>📢 Broadcast Started</b>\n\nRunning in background with a strict <b>1-minute (60s)</b> timeout limit. You will receive the final report shortly.`,
+              [[btn('Admin Panel', 'admin:panel'), btn('Back to Menu', 'menu')]]
+            );
+            void broadcastPromise.then(async ({ sent, failed, timedOut, cancelled }) => {
+              await sendScreen(
+                chatId,
+                timedOut
+                  ? `<b>⏰ Broadcast Stopped (1-Minute Timeout)</b>\n\n✅ <b>Delivered:</b> ${sent}\n❌ <b>Failed:</b> ${failed} <i>(${cancelled} cancelled on timeout)</i>`
+                  : `<b>📢 Broadcast Complete</b>\n\n✅ <b>Delivered:</b> ${sent}\n⚠️ <b>Failed:</b> ${failed}`,
+                [[btn('Admin Panel', 'admin:panel'), btn('Back to Menu', 'menu')]]
+              ).catch(() => {});
+            });
+          }
         } else {
           await showMain(chatId, msg.from);
         }

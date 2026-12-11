@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, HarmBlockThreshold, HarmCategory } from '@google/genai';
 import { AIConfig, AIMemoryEntry, AIProviderConfig, ItemRecord } from './storage';
 import {
   AIAgentTurnResult,
@@ -188,7 +188,13 @@ async function defaultCallNativeAudioGemini(params: {
     contents,
     config: {
       systemInstruction: params.systemInstruction,
-      responseMimeType: 'application/json'
+      responseMimeType: 'application/json',
+      safetySettings: [
+        { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH },
+        { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH },
+        { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH },
+        { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH }
+      ]
     }
   });
 
@@ -453,6 +459,7 @@ export async function tryDirectNativeAudioTurn(params: {
   memoryEntries?: AIMemoryEntry[];
   totalRetainedMemory?: number;
   memoryRetentionDays?: number;
+  botDocsText?: string;
   deps?: AudioBridgeDeps;
 }): Promise<AIAgentTurnResult | null> {
   const {
@@ -468,6 +475,7 @@ export async function tryDirectNativeAudioTurn(params: {
     memoryEntries,
     totalRetainedMemory,
     memoryRetentionDays,
+    botDocsText,
     deps
   } = params;
 
@@ -487,6 +495,7 @@ export async function tryDirectNativeAudioTurn(params: {
   }
 
   const nativeCall = deps?.callNativeAudioGemini || defaultCallNativeAudioGemini;
+  const queryHintText = [caption || '', ...history.slice(-3).map((t) => t.text)].filter(Boolean).join(' ');
   const systemInstruction = buildSystemInstruction(aiConfig, user, items, {
     botUsername,
     botTitle,
@@ -494,6 +503,8 @@ export async function tryDirectNativeAudioTurn(params: {
     memoryEntries,
     totalRetainedMemory,
     memoryRetentionDays,
+    botDocsText,
+    userQueryHint: queryHintText,
     mode: 'json'
   });
 
@@ -540,7 +551,7 @@ export async function tryDirectNativeAudioTurn(params: {
 
     return {
       ok: true,
-      reply: finalReply || 'How can I assist you?',
+      reply: finalReply || 'Done.',
       action: finalAction,
       providerUsed: `${topProvider.name} (native-audio)`,
       failoverAttempts: 1,

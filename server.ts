@@ -5,19 +5,21 @@ import cookieParser from 'cookie-parser';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { installLiveConsoleCapture } from './server/liveLogs';
 import { apiRouter } from './server/routes';
 import { storage, StorageManager } from './server/storage';
 import { TelegramService, TelegramBotManager, BotSingletonLock, activeBots } from './server/telegram';
 
 dotenv.config();
+installLiveConsoleCapture();
 
 // Global 24/7 Process Guards: Prevent Node.js from exiting on network drops or unhandled promises
 process.on('uncaughtException', (err: any) => {
-  console.error('🛡️ [Process Guard] Caught uncaughtException (service kept online 24/7):', err?.message || err);
+  console.error('🛡️ [Process Guard] Caught uncaughtException (service kept online 24/7):', err?.message || err, err);
 });
 
 process.on('unhandledRejection', (reason: any) => {
-  console.error('🛡️ [Process Guard] Caught unhandledRejection (service kept online 24/7):', reason?.message || reason);
+  console.error('🛡️ [Process Guard] Caught unhandledRejection (service kept online 24/7):', reason?.message || reason, reason);
 });
 
 let activeHttpServer: http.Server | null = null;
@@ -110,12 +112,15 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
   const isProd = process.env.NODE_ENV === 'production';
 
-  // High-performance gzip/deflate response compression
+  // High-performance gzip/deflate response compression (never buffer SSE streams)
   app.use(compression({
     level: 6,
     threshold: 256,
     filter: (req, res) => {
       if (req.headers['x-no-compression']) return false;
+      if (req.path.startsWith('/api/logs/stream') || String(req.headers.accept || '').includes('text/event-stream')) {
+        return false;
+      }
       return compression.filter(req, res);
     }
   }));
