@@ -5572,6 +5572,113 @@ export class SharedStorageService {
     return updatedUser;
   }
 
+  public async upsertBotUserRecord(user: {
+    id: string | number;
+    username?: string;
+    firstName?: string;
+    lastName?: string;
+  }): Promise<BotUserRecord> {
+    const cleanId = String(user.id || '').trim();
+    if (!/^\d{4,20}$/.test(cleanId)) {
+      throw new Error('Valid numeric Telegram user ID is required.');
+    }
+    await this.loadLatest(true);
+    if (!this.db.botUsers) {
+      this.db.botUsers = {};
+    }
+
+    const now = new Date().toISOString();
+    const cleanUsername = user.username ? `@${String(user.username).replace(/^@+/, '').trim()}` : undefined;
+    const cleanFirstName = user.firstName ? String(user.firstName).trim().slice(0, 80) : undefined;
+    const cleanLastName = user.lastName ? String(user.lastName).trim().slice(0, 80) : undefined;
+
+    const admins = await this.getAdmins();
+    const settings = await this.getSettings();
+    const rootAdminId = this.botId === 'main'
+      ? String(settings.rootAdminId || process.env.ROOT_ADMIN_ID || '8153757163').trim()
+      : String(settings.rootAdminId || '').trim();
+    const isAdminUser = (Boolean(rootAdminId) && (cleanId === rootAdminId || rootAdminId.includes(cleanId))) ||
+      admins.some(a => String(a.telegramId).trim() === cleanId || String(a.id).trim() === cleanId);
+
+    const existing = this.db.botUsers[cleanId];
+    const record: BotUserRecord = existing
+      ? {
+          ...existing,
+          ...(cleanUsername !== undefined ? { username: cleanUsername } : {}),
+          ...(cleanFirstName !== undefined ? { firstName: cleanFirstName } : {}),
+          ...(cleanLastName !== undefined ? { lastName: cleanLastName } : {}),
+          lastActiveAt: now,
+          ...(isAdminUser ? { isAdmin: true } : {})
+        }
+      : {
+          id: cleanId,
+          ...(cleanUsername ? { username: cleanUsername } : {}),
+          firstName: cleanFirstName || (cleanUsername ? cleanUsername.replace(/^@/, '') : `User ${cleanId}`),
+          ...(cleanLastName ? { lastName: cleanLastName } : {}),
+          firstSeenAt: now,
+          lastActiveAt: now,
+          isOnline: false,
+          interactionCount: 0,
+          isAdmin: isAdminUser
+        };
+
+    this.db.botUsers[cleanId] = record;
+    this.invalidateCache('users');
+    this.invalidateCache('stats');
+    await this.persist(true);
+    return record;
+  }
+
+  public async deleteBotUserRecord(userId: string | number): Promise<{ deleted: boolean; id?: string }> {
+    const cleanId = String(userId || '').trim();
+    if (!cleanId) return { deleted: false };
+    await this.loadLatest(true);
+    if (!this.db.botUsers) {
+      return { deleted: false };
+    }
+
+    const cleanUsername = cleanId.replace(/^@+/, '').toLowerCase();
+    const matchingKeys = Object.keys(this.db.botUsers).filter((k) => {
+      const u = this.db.botUsers![k];
+      return k === cleanId ||
+        k.replace(/^@+/, '').toLowerCase() === cleanUsername ||
+        String(u.id).trim() === cleanId ||
+        (u.username && u.username.replace(/^@+/, '').toLowerCase() === cleanUsername);
+    });
+
+    if (matchingKeys.length === 0) {
+      return { deleted: false };
+    }
+
+    const admins = await this.getAdmins();
+    const settings = await this.getSettings();
+    const rootAdminId = this.botId === 'main'
+      ? String(settings.rootAdminId || process.env.ROOT_ADMIN_ID || '8153757163').trim()
+      : String(settings.rootAdminId || '').trim();
+
+    for (const key of matchingKeys) {
+      const u = this.db.botUsers[key];
+      const uid = String(u?.id || key).trim();
+      const isProtectedAdmin =
+        (Boolean(rootAdminId) && (uid === rootAdminId || rootAdminId.includes(uid))) ||
+        Boolean(u?.isAdmin) ||
+        admins.some((a) => String(a.telegramId).trim() === uid || String(a.id).trim() === uid);
+      if (isProtectedAdmin) {
+        throw new Error('Administrators cannot be deleted from user records.');
+      }
+    }
+
+    const removedId = String(this.db.botUsers[matchingKeys[0]]?.id || matchingKeys[0]);
+    for (const key of matchingKeys) {
+      delete this.db.botUsers[key];
+    }
+
+    this.invalidateCache('users');
+    this.invalidateCache('stats');
+    await this.persist(true);
+    return { deleted: true, id: removedId };
+  }
+
   // =========================================================================
   // BACKUP SERVER & LIVE MIRROR REPLICATION SYSTEM
   // =========================================================================

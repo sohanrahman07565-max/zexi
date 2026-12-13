@@ -24,6 +24,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [shaking, setShaking] = useState(false);
   const [targetBotId, setTargetBotId] = useState<string | null>(null);
   const [tmaAvailable, setTmaAvailable] = useState(false);
+  const [tmaLaunching, setTmaLaunching] = useState(false);
 
   const userInputRef = useRef<HTMLInputElement | null>(null);
   const passInputRef = useRef<HTMLInputElement | null>(null);
@@ -37,6 +38,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     try {
       if (typeof window !== 'undefined') {
         const params = new URLSearchParams(window.location.search);
@@ -48,11 +50,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           api.setActiveBotId('main');
         }
         const tgWebApp = (window as any).Telegram?.WebApp;
-        if (tgWebApp?.initData) {
-          setTmaAvailable(true);
+        const initData = typeof tgWebApp?.initData === 'string' ? tgWebApp.initData.trim() : '';
+        if (initData) {
+          api.checkTmaAdminEligible(initData)
+            .then((eligible) => {
+              if (!cancelled && isMountedRef.current) {
+                setTmaAvailable(eligible);
+              }
+            })
+            .catch(() => {
+              if (!cancelled && isMountedRef.current) {
+                setTmaAvailable(false);
+              }
+            });
         }
       }
     } catch {}
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -140,7 +156,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   const handleTmaSignIn = async () => {
-    if (loading) return;
+    if (loading || tmaLaunching) return;
     const tmaInitData =
       typeof window !== 'undefined'
         ? String((window as any).Telegram?.WebApp?.initData || '').trim()
@@ -152,16 +168,23 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
     setErrorMsg('');
     setLoading(true);
+    setTmaLaunching(true);
     try {
       window.sessionStorage?.removeItem('tg_just_logged_out');
     } catch {}
 
     try {
-      const res = await api.tmaLogin(tmaInitData);
+      const [res] = await Promise.all([
+        api.tmaLogin(tmaInitData),
+        new Promise((resolve) => window.setTimeout(resolve, 520))
+      ]);
+      if (!isMountedRef.current) return;
       toast.success(`Welcome back, ${res.admin.name || 'Admin'}!`);
       onSuccess(res.admin);
     } catch (err: any) {
+      if (!isMountedRef.current) return;
       showErr(err?.message || 'Access Denied');
+      setTmaLaunching(false);
       setLoading(false);
     }
   };
@@ -491,30 +514,96 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           cursor: wait;
         }
 
-        #login .tma-btn {
-          width: 100%;
-          margin-top: 12px;
-          height: 46px;
-          border-radius: 14px;
-          border: 1px solid var(--login-line);
-          background: var(--login-input-bg);
-          color: var(--login-text);
-          font-size: 13px;
-          font-weight: 700;
-          cursor: pointer;
+        #login .tma-btn-row {
           display: flex;
           align-items: center;
           justify-content: center;
-          gap: 8px;
-          transition: border-color 0.2s, background 0.2s, transform 0.15s;
+          margin-top: 16px;
+        }
+
+        #login .tma-btn {
+          position: relative;
+          width: 50px;
+          height: 50px;
+          padding: 0;
+          border-radius: 9999px;
+          border: 1px solid rgba(34, 158, 217, 0.48);
+          background: linear-gradient(135deg, #2AABEE 0%, #229ED9 100%);
+          color: #ffffff;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          overflow: visible;
+          box-shadow:
+            0 8px 22px rgba(34, 158, 217, 0.34),
+            inset 0 1px 0 rgba(255, 255, 255, 0.26);
+          transition: filter 0.2s, box-shadow 0.2s, transform 0.16s, opacity 0.2s;
         }
 
         #login .tma-btn:hover:not(:disabled) {
-          border-color: var(--accent);
+          filter: brightness(1.06);
+          transform: translateY(-1px);
+          box-shadow:
+            0 12px 26px rgba(34, 158, 217, 0.42),
+            inset 0 1px 0 rgba(255, 255, 255, 0.32);
         }
 
         #login .tma-btn:active:not(:disabled) {
-          transform: scale(0.985);
+          transform: scale(0.95);
+        }
+
+        #login .tma-btn[disabled] {
+          opacity: 0.72;
+          cursor: default;
+        }
+
+        #login .tma-btn.is-launching[disabled] {
+          opacity: 0.98;
+          cursor: wait;
+        }
+
+        #login .tma-plane-wrap {
+          position: relative;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 24px;
+          height: 24px;
+          flex-shrink: 0;
+          transform: translateX(-1px);
+        }
+
+        #login .tma-plane-icon {
+          display: block;
+          width: 22px;
+          height: 22px;
+          color: #ffffff;
+          transform-origin: center center;
+          transition: transform 0.22s ease;
+        }
+
+        #login .tma-btn:hover:not(:disabled):not(.is-launching) .tma-plane-icon {
+          transform: translate(1.5px, -1.5px);
+        }
+
+        #login .tma-btn.is-launching .tma-plane-icon {
+          animation: tmaPlaneFly 0.56s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+
+        @keyframes tmaPlaneFly {
+          0% {
+            transform: translate(0, 0) rotate(0deg) scale(1);
+            opacity: 1;
+          }
+          28% {
+            transform: translate(5px, -5px) rotate(-6deg) scale(1.08);
+            opacity: 1;
+          }
+          100% {
+            transform: translate(32px, -30px) rotate(-14deg) scale(0.68);
+            opacity: 0;
+          }
         }
 
         #login .err {
@@ -547,6 +636,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           #login,
           #login .card {
             transition-duration: 0.01s !important;
+          }
+          #login .tma-btn.is-launching .tma-plane-icon {
+            animation: none;
+            opacity: 0.4;
           }
         }
       `}</style>
@@ -721,14 +814,28 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         </button>
 
         {tmaAvailable && (
-          <button
-            type="button"
-            className="tma-btn"
-            onClick={handleTmaSignIn}
-            disabled={loading}
-          >
-            <span>Continue with Telegram Account</span>
-          </button>
+          <div className="tma-btn-row">
+            <button
+              type="button"
+              className={`tma-btn ${tmaLaunching ? 'is-launching' : ''}`}
+              onClick={handleTmaSignIn}
+              disabled={loading || tmaLaunching}
+              aria-busy={tmaLaunching}
+              aria-label="Sign in with Telegram"
+              title="Sign in with Telegram"
+            >
+              <span className="tma-plane-wrap" aria-hidden="true">
+                <svg
+                  className="tma-plane-icon"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  xmlns="http://www.w3.org/2000/svg"
+                >
+                  <path d="M20.665 3.717l-17.73 6.837c-1.21.486-1.203 1.161-.222 1.462l4.552 1.42 10.532-6.645c.498-.303.953-.14.579.192l-8.533 7.701h-.002l.002.001-.314 4.692c.46 0 .663-.211.921-.46l2.211-2.15 4.599 3.397c.848.467 1.457.227 1.668-.785l3.019-14.228c.309-1.239-.473-1.8-1.282-1.434z" />
+                </svg>
+              </span>
+            </button>
+          </div>
         )}
 
         <div className={`err ${errorMsg ? 'show' : ''}`} id="err" role="alert">

@@ -763,6 +763,29 @@ export const api = {
     return data;
   },
 
+  async checkTmaAdminEligible(initData: string): Promise<boolean> {
+    if (!initData) return false;
+    try {
+      const urlBotId = getUrlBotId();
+      const res = await authFetch('/api/auth/tma-eligible', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-tma-init-data': initData
+        },
+        body: JSON.stringify({
+          initData,
+          ...(urlBotId ? { bot_id: urlBotId } : {})
+        })
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      return Boolean(data?.eligible);
+    } catch {
+      return false;
+    }
+  },
+
   async validateCredentials(username: string, password: string): Promise<{ valid: boolean }> {
     try {
       const activeBotId = getActiveBotId();

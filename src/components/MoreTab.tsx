@@ -2233,7 +2233,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
     return createPortal(
       <div
         onClick={() => !btnSaving && setInlineModalOpen(false)}
-        className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overflow-y-auto overscroll-contain"
+        className="app-theme-shell fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overflow-y-auto overscroll-contain"
       >
         <div
           onClick={(e) => e.stopPropagation()}
@@ -2258,7 +2258,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
             <button
               type="button"
               onClick={() => !btnSaving && setInlineModalOpen(false)}
-              className="w-8 h-8 rounded-xl bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              aria-label="Close modal"
+              className="app-close-btn w-8 h-8 rounded-xl border border-transparent bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -2590,7 +2591,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
       <div
         ref={modalScrollRef}
         onClick={() => setEditingTemplate(null)}
-        className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overflow-y-auto overscroll-contain"
+        className="app-theme-shell fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overflow-y-auto overscroll-contain"
       >
         <div
           onClick={(e) => e.stopPropagation()}
@@ -2614,7 +2615,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
             </div>
             <button
               onClick={() => setEditingTemplate(null)}
-              className="w-8 h-8 rounded-xl bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              aria-label="Close modal"
+              className="app-close-btn w-8 h-8 rounded-xl border border-transparent bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -3356,7 +3358,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
         {/* Smooth Animated Admin Details Popup */}
         {showAdminDetailsPopup && createPortal(
           <div 
-            className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/75 backdrop-blur-[6px]"
+            className="app-theme-shell fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/75 backdrop-blur-[6px]"
             onClick={() => setShowAdminDetailsPopup(false)}
           >
             <div 
@@ -3374,7 +3376,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowAdminDetailsPopup(false)}
-                  className="tap w-7 h-7 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 text-white/70 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                  aria-label="Close modal"
+                  className="tap app-close-btn w-7 h-7 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 text-white/70 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -4126,7 +4129,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
               <button
                 type="button"
                 onClick={() => setTemplateSearch('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+                aria-label="Clear template search"
+                className="app-close-btn absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md border border-transparent text-zinc-400 hover:text-white cursor-pointer flex items-center justify-center"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -4511,7 +4515,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
               <button
                 type="button"
                 onClick={() => setMintedAdminToken(null)}
-                className="text-zinc-400 hover:text-white cursor-pointer"
+                aria-label="Dismiss access token banner"
+                className="app-close-btn p-1 rounded-lg border border-transparent text-zinc-400 hover:text-white cursor-pointer flex items-center justify-center shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -4675,7 +4680,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
         {showAddAdmin && createPortal(
           <div
             onClick={() => setShowAddAdmin(false)}
-            className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overflow-y-auto overscroll-contain"
+            className="app-theme-shell fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overflow-y-auto overscroll-contain"
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -4693,7 +4698,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 </div>
                 <button
                   onClick={() => setShowAddAdmin(false)}
-                  className="w-8 h-8 rounded-xl bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                  aria-label="Close modal"
+                  className="app-close-btn w-8 h-8 rounded-xl border border-transparent bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -4875,7 +4881,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
         {editingAdmin && createPortal(
           <div
             onClick={() => setEditingAdmin(null)}
-            className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overflow-y-auto overscroll-contain"
+            className="app-theme-shell fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overflow-y-auto overscroll-contain"
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -4893,7 +4899,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 </div>
                 <button
                   onClick={() => setEditingAdmin(null)}
-                  className="w-8 h-8 rounded-xl bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                  aria-label="Close modal"
+                  className="app-close-btn w-8 h-8 rounded-xl border border-transparent bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -5935,8 +5942,9 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                         <button
                           type="button"
                           onClick={() => handleRemoveForceSubChannel(ch.id)}
-                          className="p-1.5 rounded-lg bg-zinc-800 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-400 transition-colors cursor-pointer"
+                          className="app-danger-icon-btn p-1.5 rounded-lg border border-transparent bg-zinc-800 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-400 transition-colors cursor-pointer"
                           title="Remove channel"
+                          aria-label="Remove channel"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -6630,8 +6638,9 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                     type="button"
                     disabled={savingSection === 'moderationDurations'}
                     onClick={() => handleRemoveModerationPreset(preset.value)}
-                    className="w-4 h-4 rounded-md bg-indigo-950/60 hover:bg-rose-500/30 text-indigo-300 hover:text-rose-200 flex items-center justify-center cursor-pointer transition-colors"
+                    className="app-close-btn w-4 h-4 rounded-md border border-transparent bg-indigo-950/60 hover:bg-rose-500/30 text-indigo-300 hover:text-rose-200 flex items-center justify-center cursor-pointer transition-colors"
                     title="Remove preset"
+                    aria-label="Remove preset"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -7613,7 +7622,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                   resetFraudForm();
                   setShowAddFraudRule(false);
                 }}
-                className="text-zinc-500 hover:text-zinc-300 shrink-0 cursor-pointer"
+                aria-label="Close Fraud Rule Form"
+                className="app-close-btn p-1 rounded-lg border border-transparent text-zinc-500 hover:text-zinc-300 shrink-0 cursor-pointer flex items-center justify-center"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -7871,8 +7881,9 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                             setNewFraudVideoName('');
                             if (fraudVideoInputRef.current) fraudVideoInputRef.current.value = '';
                           }}
-                          className="p-1 rounded-lg bg-zinc-800 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-400 transition-colors"
+                          className="app-close-btn p-1 rounded-lg border border-transparent bg-zinc-800 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-400 transition-colors cursor-pointer"
                           title="Remove video file"
+                          aria-label="Remove video file"
                         >
                           <X className="w-4 h-4" />
                         </button>
@@ -8310,8 +8321,9 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                       type="button"
                       disabled={whitelistSaving}
                       onClick={() => handleRemoveWhitelistChat(entry.chatId)}
-                      className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 hover:bg-rose-500/20 cursor-pointer disabled:opacity-50"
+                      className="app-danger-icon-btn p-2 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 hover:bg-rose-500/20 cursor-pointer disabled:opacity-50"
                       title="Remove from Whitelist"
+                      aria-label="Remove from Whitelist"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -9223,7 +9235,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
         {/* Edit Key Pool Modal */}
         {editingKeyPool && createPortal(
           <div
-            className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-[6px]"
+            className="app-theme-shell fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-[6px]"
             onClick={() => setEditingKeyPool(null)}
           >
             <form
@@ -9245,7 +9257,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setEditingKeyPool(null)}
-                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/70 hover:text-white cursor-pointer"
+                  aria-label="Close modal"
+                  className="app-close-btn p-1.5 rounded-lg border border-transparent bg-white/10 hover:bg-white/20 text-white/70 hover:text-white cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -9541,7 +9554,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
             <button
               type="button"
               onClick={() => setGuestActionError(null)}
-              className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-300 cursor-pointer shrink-0"
+              className="app-close-btn p-1 rounded-lg border border-transparent hover:bg-rose-500/20 text-rose-300 cursor-pointer shrink-0 flex items-center justify-center"
               aria-label="Dismiss error"
             >
               <X className="w-3.5 h-3.5" />
@@ -9978,7 +9991,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
             <button
               type="button"
               onClick={() => setAiActionFeedback(null)}
-              className="text-current/70 hover:text-current cursor-pointer"
+              aria-label="Dismiss feedback"
+              className="app-close-btn p-1 rounded-lg border border-transparent text-current/70 hover:text-current cursor-pointer shrink-0 flex items-center justify-center"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -10131,7 +10145,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                       type="button"
                       onClick={() => setActiveAiOptionPanel(null)}
                       aria-label="Close Idle Auto-Off Timeout"
-                      className="text-zinc-400 hover:text-white cursor-pointer"
+                      className="app-close-btn p-1 rounded-lg border border-transparent text-zinc-400 hover:text-white cursor-pointer shrink-0"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -10212,7 +10226,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                         type="button"
                         onClick={() => setActiveAiOptionPanel(null)}
                         aria-label="Close AI Memory Time"
-                        className="text-zinc-400 hover:text-white cursor-pointer"
+                        className="app-close-btn p-1 rounded-lg border border-transparent text-zinc-400 hover:text-white cursor-pointer shrink-0"
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -10306,7 +10320,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                       type="button"
                       onClick={() => setActiveAiOptionPanel(null)}
                       aria-label="Close Voice Transcription Bridge"
-                      className="text-zinc-400 hover:text-white cursor-pointer shrink-0"
+                      className="app-close-btn p-1 rounded-lg border border-transparent text-zinc-400 hover:text-white cursor-pointer shrink-0"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -10375,7 +10389,7 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                       type="button"
                       onClick={() => setActiveAiOptionPanel(null)}
                       aria-label="Close AI Memory Time Retention"
-                      className="text-zinc-400 hover:text-white cursor-pointer shrink-0"
+                      className="app-close-btn p-1 rounded-lg border border-transparent text-zinc-400 hover:text-white cursor-pointer shrink-0"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -10495,7 +10509,8 @@ export const MoreTab: React.FC<MoreTabProps> = ({
                         setShowAIProviderForm(false);
                         setEditingAIProviderId(null);
                       }}
-                      className="text-zinc-400 hover:text-white cursor-pointer"
+                      aria-label="Close Add AI Provider Form"
+                      className="app-close-btn p-1 rounded-lg border border-transparent text-zinc-400 hover:text-white cursor-pointer shrink-0"
                     >
                       <X className="w-4 h-4" />
                     </button>

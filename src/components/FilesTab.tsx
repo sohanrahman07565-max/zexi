@@ -1286,7 +1286,7 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
       {deleteConfirmId && createPortal(
         <div 
           onClick={() => setDeleteConfirmId(null)}
-          className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/75 backdrop-blur-[6px]"
+          className="app-theme-shell fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/75 backdrop-blur-[6px]"
         >
           <div 
             onClick={(e) => e.stopPropagation()}
@@ -1352,7 +1352,8 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
               </div>
               <button
                 onClick={() => setModalMode('none')}
-                className="tap p-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.16] text-white/70 hover:text-white border border-white/10 cursor-pointer transition-colors shrink-0"
+                aria-label="Close modal"
+                className="tap app-close-btn p-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.16] text-white/70 hover:text-white border border-white/10 cursor-pointer transition-colors shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1599,7 +1600,8 @@ const FilesTabComponent: React.FC<FilesTabProps> = ({
                                     type="button"
                                     onClick={() => handleRemoveFile(f.id)}
                                     title={`Remove ${f.name}`}
-                                    className="w-6 h-6 rounded-lg bg-zinc-800 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                                    aria-label={`Remove ${f.name}`}
+                                    className="app-close-btn w-6 h-6 rounded-lg border border-transparent bg-zinc-800 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-400 flex items-center justify-center transition-colors cursor-pointer shrink-0"
                                   >
                                     <X className="w-3.5 h-3.5" />
                                   </button>

@@ -1383,29 +1383,17 @@ apiRouter.post('/auth/telegram-login', async (req: Request, res: Response) => {
   });
 });
 
-// POST /api/auth/tma (Telegram Mini App WebApp.initData HMAC Authentication for Owner & Sub-Admins)
-apiRouter.post('/auth/tma', async (req: Request, res: Response) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-  const rawInitData = String(
-    req.body?.initData ||
-    req.headers['x-tma-init-data'] ||
-    req.headers['x-telegram-init-data'] ||
-    ''
-  ).trim();
-
-  if (!rawInitData) {
-    return res.status(400).json({ error: 'Telegram Mini App initData is required' });
-  }
-
-  const requestedBotId = (
-    (req.body?.bot_id as string) ||
-    (req.body?.botId as string) ||
-    (req.headers['x-bot-id'] as string) ||
-    (req.query.bot_id as string) ||
-    (req.query.botId as string) ||
-    'main'
-  ).trim() || 'main';
-
+// Helper to resolve and cryptographically verify Telegram Mini App initData against Main or Cloned bot token
+async function resolveVerifiedTmaSession(
+  rawInitData: string,
+  requestedBotId: string = 'main'
+): Promise<{
+  ok: boolean;
+  user?: any;
+  botId?: string;
+  error?: string;
+  notFound?: boolean;
+}> {
   const mainStorage = StorageManager.getMainStorage();
   await mainStorage.loadLatest(true);
   const mainSettings = await mainStorage.getSettings();
@@ -1428,14 +1416,13 @@ apiRouter.post('/auth/tma', async (req: Request, res: Response) => {
       b.id.replace(/^clone_/i, '').replace(/[:_-]/g, '').toLowerCase() === cleanReq
     );
     if (!targetClone || !targetClone.token) {
-      return res.status(404).json({ error: 'Target cloned bot not found for TMA login' });
+      return { ok: false, notFound: true, error: 'Target cloned bot not found for TMA login' };
     }
     const cloneCheck = verifyTelegramWebAppInitData(rawInitData, targetClone.token);
     if (cloneCheck.ok && cloneCheck.user) {
       verifiedUser = cloneCheck.user;
       verifiedBotId = targetClone.id;
     } else if (mainBotToken) {
-      // Also allow Main bot TMA container opening a cloned bot URL only if user is the cloned bot owner
       const mainCheck = verifyTelegramWebAppInitData(rawInitData, mainBotToken);
       if (mainCheck.ok && mainCheck.user) {
         verifiedUser = mainCheck.user;
@@ -1447,7 +1434,6 @@ apiRouter.post('/auth/tma', async (req: Request, res: Response) => {
       lastVerifyError = cloneCheck.error || lastVerifyError;
     }
   } else {
-    // Check main bot token first, then fall back to cloned bot tokens if TMA was opened from a cloned bot WebApp button
     if (mainBotToken) {
       const mainCheck = verifyTelegramWebAppInitData(rawInitData, mainBotToken);
       if (mainCheck.ok && mainCheck.user) {
@@ -1471,9 +1457,159 @@ apiRouter.post('/auth/tma', async (req: Request, res: Response) => {
   }
 
   if (!verifiedUser) {
-    console.warn('[TMA Auth] Failed to verify initData:', lastVerifyError);
-    return res.status(401).json({ error: lastVerifyError });
+    return { ok: false, error: lastVerifyError };
   }
+  return { ok: true, user: verifiedUser, botId: verifiedBotId };
+}
+
+// Read-only admin eligibility check for verified Telegram Mini App user (never mutates storage)
+async function checkTelegramUserAdminEligibility(
+  tgUser: any,
+  targetBotId: string = 'main'
+): Promise<boolean> {
+  if (!tgUser || !tgUser.id) return false;
+
+  const mainStorage = StorageManager.getMainStorage();
+  await mainStorage.loadLatest(true);
+
+  let activeStorage = mainStorage;
+  let resolvedBotId = 'main';
+  let matchedClonedBot: ClonedBotRecord | undefined;
+
+  if (targetBotId && targetBotId !== 'main') {
+    const cleanTarget = targetBotId.replace(/^clone_/i, '').replace(/[:_-]/g, '').toLowerCase();
+    const clonedBots = await mainStorage.getClonedBots().catch(() => []);
+    matchedClonedBot = clonedBots.find(b =>
+      b.id === targetBotId ||
+      b.id.replace(/^clone_/i, '').replace(/[:_-]/g, '').toLowerCase() === cleanTarget
+    );
+    if (!matchedClonedBot) return false;
+    resolvedBotId = matchedClonedBot.id;
+    activeStorage = StorageManager.getStorage(matchedClonedBot.id);
+    await activeStorage.loadLatest(true);
+  }
+
+  const settings = await activeStorage.getSettings();
+  const userIdStr = String(tgUser.id).trim();
+  const rawUsername = tgUser.username ? String(tgUser.username).trim().replace(/^@+/, '').toLowerCase() : '';
+  const rootAdminRaw = resolvedBotId === 'main'
+    ? String(process.env.ADMIN_ID || process.env.ROOT_ADMIN_ID || settings.rootAdminId || '8153757163').trim()
+    : String(matchedClonedBot?.ownerId || settings.rootAdminId || '').trim();
+  const rootAdminIds = rootAdminRaw
+    .split(',')
+    .map(s => s.trim().replace(/^@+/, '').toLowerCase())
+    .filter(Boolean);
+  const envAdminName = resolvedBotId === 'main'
+    ? String(process.env.ADMIN_NAME || process.env.ADMIN_USERNAME || '').trim().replace(/^@+/, '').toLowerCase()
+    : '';
+
+  const allAdmins = await activeStorage.getAdmins();
+  const ownerAdmin = allAdmins.find(a => a.role === 'owner') || null;
+
+  const isRootOwnerMatch =
+    rootAdminIds.includes(userIdStr.toLowerCase()) ||
+    (rawUsername && rootAdminIds.includes(rawUsername)) ||
+    (matchedClonedBot?.ownerUsername && rawUsername && matchedClonedBot.ownerUsername.replace(/^@+/, '').toLowerCase() === rawUsername);
+
+  if (isRootOwnerMatch) {
+    if (ownerAdmin && !ownerAdmin.enabled) return false;
+    return true;
+  }
+
+  for (const a of allAdmins) {
+    const aId = String(a.id || '').trim();
+    const aTgId = String(a.telegramId || '').trim();
+    const aName = String(a.name || '').trim().replace(/^@+/, '').toLowerCase();
+    const aUsername = String(a.username || '').trim().replace(/^@+/, '').toLowerCase();
+    const aTgUsername = String((a as any).telegramUsername || '').trim().replace(/^@+/, '').toLowerCase();
+
+    const matchesId = aId === userIdStr || aTgId === userIdStr;
+    const matchesUsername = Boolean(
+      rawUsername &&
+      (aUsername === rawUsername || aTgUsername === rawUsername || aName === rawUsername || aTgId.replace(/^@+/, '').toLowerCase() === rawUsername)
+    );
+
+    if (matchesId || matchesUsername) {
+      return Boolean(a.enabled);
+    }
+  }
+
+  if (envAdminName && rawUsername && rawUsername === envAdminName && ownerAdmin) {
+    return Boolean(ownerAdmin.enabled);
+  }
+
+  return false;
+}
+
+// POST /api/auth/tma-eligible (Read-only verified check: returns { eligible: true } ONLY for authorized admins)
+apiRouter.post('/auth/tma-eligible', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const rawInitDataCandidate =
+    req.body?.initData ??
+    req.headers['x-tma-init-data'] ??
+    req.headers['x-telegram-init-data'] ??
+    '';
+  const rawInitData = typeof rawInitDataCandidate === 'string' ? rawInitDataCandidate.trim() : '';
+
+  if (!rawInitData || rawInitData.length > 8192) {
+    return res.json({ eligible: false });
+  }
+
+  const rawBotId =
+    req.body?.bot_id ??
+    req.body?.botId ??
+    req.headers['x-bot-id'] ??
+    req.query.bot_id ??
+    req.query.botId ??
+    'main';
+  const requestedBotId = (typeof rawBotId === 'string' ? rawBotId.trim() : '') || 'main';
+
+  try {
+    const verified = await resolveVerifiedTmaSession(rawInitData, requestedBotId);
+    if (!verified.ok || !verified.user) {
+      return res.json({ eligible: false });
+    }
+    const eligible = await checkTelegramUserAdminEligibility(verified.user, verified.botId || 'main');
+    return res.json({ eligible });
+  } catch {
+    return res.json({ eligible: false });
+  }
+});
+
+// POST /api/auth/tma (Telegram Mini App WebApp.initData HMAC Authentication for Owner & Sub-Admins)
+apiRouter.post('/auth/tma', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const rawInitData = String(
+    req.body?.initData ||
+    req.headers['x-tma-init-data'] ||
+    req.headers['x-telegram-init-data'] ||
+    ''
+  ).trim();
+
+  if (!rawInitData) {
+    return res.status(400).json({ error: 'Telegram Mini App initData is required' });
+  }
+
+  const requestedBotId = (
+    (req.body?.bot_id as string) ||
+    (req.body?.botId as string) ||
+    (req.headers['x-bot-id'] as string) ||
+    (req.query.bot_id as string) ||
+    (req.query.botId as string) ||
+    'main'
+  ).trim() || 'main';
+
+  const verified = await resolveVerifiedTmaSession(rawInitData, requestedBotId);
+  if (!verified.ok || !verified.user) {
+    if (verified.notFound) {
+      return res.status(404).json({ error: verified.error || 'Target cloned bot not found for TMA login' });
+    }
+    console.warn('[TMA Auth] Failed to verify initData:', verified.error);
+    return res.status(401).json({ error: verified.error || 'Unable to verify Telegram Mini App session signature' });
+  }
+
+  const verifiedUser = verified.user;
+  const verifiedBotId = verified.botId || 'main';
 
   const authResult = await verifyAndAuthorizeTelegramUser(verifiedUser, verifiedBotId, true);
   if (!authResult.ok || !authResult.admin || !authResult.storage) {

@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Glass-Neon UI Preview (3 Themes + Lite Mode)</title>
+  <style>
+    @property --angle {
+      syntax: "<angle>";
+      inherits: false;
+      initial-value: 0deg;
+    }
+
+    :root, :root[data-theme="dark"] {
+      color-scheme: dark;
+      --a: #3b82f6; --a2: #2563eb; --a3: #38bdf8;
+      --bg-canvas: #090a0d;
+      --bg-aurora: radial-gradient(85% 42% at 50% -10%, rgba(255,255,255,0.03), transparent 60%), #090a0d;
+      --glass-bg: rgba(22, 25, 34, 0.88);
+      --glass-border: rgba(255, 255, 255, 0.10);
+      --glass-top-edge: rgba(255, 255, 255, 0.16);
+      --surface-sub: #111318;
+      --surface-input: #0c0e13;
+      --surface-badge: rgba(255, 255, 255, 0.07);
+      --surface-badge-border: rgba(255, 255, 255, 0.15);
+      --text-primary: #f1f5f9; --text-secondary: #cbd5e1; --text-muted: #94a3b8;
+      --nav-bg: rgba(17, 19, 24, 0.94); --nav-border: rgba(255, 255, 255, 0.13);
+      --nav-pill-bg: rgba(255, 255, 255, 0.11); --nav-pill-border: rgba(255, 255, 255, 0.22);
+      --nav-text: rgba(241, 245, 249, 0.68); --nav-text-active: #ffffff;
+      --shadow-card: 0 6px 18px -8px rgba(0, 0, 0, 0.65);
+      --shadow-nav: 0 10px 26px -10px rgba(0, 0, 0, 0.78);
+      --spring: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --a: #2563eb; --a2: #1d4ed8; --a3: #0284c7;
+      --bg-canvas: #eef2f6; --bg-aurora: #eef2f6;
+      --glass-bg: rgba(255, 255, 255, 0.92);
+      --glass-border: rgba(15, 23, 42, 0.11);
+      --glass-top-edge: rgba(15, 23, 42, 0.14);
+      --surface-sub: #e2e8f0; --surface-input: #ffffff;
+      --surface-badge: rgba(15, 23, 42, 0.07);
+      --surface-badge-border: rgba(15, 23, 42, 0.15);
+      --text-primary: #0f172a; --text-secondary: #1e293b; --text-muted: #475569;
+      --nav-bg: rgba(255, 255, 255, 0.94); --nav-border: rgba(15, 23, 42, 0.13);
+      --nav-pill-bg: rgba(37, 99, 235, 0.13); --nav-pill-border: rgba(37, 99, 235, 0.32);
+      --nav-text: #334155; --nav-text-active: #0f172a;
+      --shadow-card: 0 2px 10px -2px rgba(15, 23, 42, 0.08);
+      --shadow-nav: 0 8px 22px -6px rgba(15, 23, 42, 0.16);
+    }
+
+    :root[data-theme="evening"] {
+      color-scheme: dark;
+      --a: #a78bfa; --a2: #f59e0b; --a3: #fcd34d;
+      --bg-canvas: #161224;
+      --bg-aurora:
+        radial-gradient(75% 42% at 88% -6%, rgba(251, 191, 36, 0.14), transparent 56%),
+        radial-gradient(75% 48% at 10% 4%, rgba(167, 139, 250, 0.14), transparent 58%),
+        linear-gradient(180deg, #161224 0%, #1d172e 55%, #23192b 100%);
+      --glass-bg: rgba(34, 27, 52, 0.86);
+      --glass-border: rgba(253, 230, 138, 0.16);
+      --glass-top-edge: rgba(254, 243, 199, 0.22);
+      --surface-sub: rgba(24, 18, 39, 0.88); --surface-input: #140f24;
+      --surface-badge: rgba(253, 230, 138, 0.11);
+      --surface-badge-border: rgba(253, 230, 138, 0.22);
+      --text-primary: #faf5ee; --text-secondary: #e2d8f0; --text-muted: #b8a8cf;
+      --nav-bg: rgba(28, 22, 44, 0.92); --nav-border: rgba(253, 230, 138, 0.20);
+      --nav-pill-bg: rgba(251, 191, 36, 0.17); --nav-pill-border: rgba(253, 230, 138, 0.34);
+      --nav-text: rgba(250, 245, 238, 0.72); --nav-text-active: #fef3c7;
+      --shadow-card: 0 6px 18px -8px rgba(10, 5, 20, 0.56);
+      --shadow-nav: 0 10px 26px -10px rgba(10, 5, 20, 0.68);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100dvh; background: var(--bg-canvas); color: var(--text-primary);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 16px 14px 104px; -webkit-tap-highlight-color: transparent;
+    }
+
+    /* Animated Aurora */
+    .aurora { position: fixed; inset: 0; z-index: 0; pointer-events: none; background: var(--bg-aurora); overflow: hidden; isolation: isolate; }
+    .aurora::before, .aurora::after {
+      content: ""; position: absolute; width: 72vmax; height: 72vmax; border-radius: 50%;
+      pointer-events: none; will-change: transform; opacity: 0.42;
+    }
+    .aurora::before {
+      top: -26vmax; left: -18vmax;
+      background: radial-gradient(circle at 45% 45%, color-mix(in srgb, var(--a) 34%, transparent), color-mix(in srgb, var(--a3) 18%, transparent) 42%, transparent 70%);
+      animation: fx-aurora-a 24s ease-in-out infinite alternate;
+    }
+    .aurora::after {
+      bottom: -28vmax; right: -18vmax;
+      background: radial-gradient(circle at 55% 55%, color-mix(in srgb, var(--a2) 30%, transparent), color-mix(in srgb, var(--a) 16%, transparent) 44%, transparent 72%);
+      animation: fx-aurora-b 30s ease-in-out infinite alternate;
+    }
+    :root[data-theme="light"] .aurora::before, :root[data-theme="light"] .aurora::after { opacity: 0.26; }
+    @keyframes fx-aurora-a { 0% { transform: translate3d(0,0,0) scale(1); } 100% { transform: translate3d(10vw,7vh,0) scale(1.08); } }
+    @keyframes fx-aurora-b { 0% { transform: translate3d(0,0,0) scale(1.04); } 100% { transform: translate3d(-9vw,-8vh,0) scale(0.96); } }
+
+    .app-theme-shell { position: relative; z-index: 1; max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+
+    /* True Glassmorphism */
+    .glass, .glass-panel, .glass-water-card {
+      position: relative; contain: layout paint; border-radius: 22px;
+      background: linear-gradient(155deg, color-mix(in srgb, var(--glass-bg) 90%, #fff 10%), color-mix(in srgb, var(--glass-bg) 96%, var(--a) 4%));
+      backdrop-filter: blur(12px) saturate(160%); -webkit-backdrop-filter: blur(12px) saturate(160%);
+      border: 1px solid var(--glass-border); border-top-color: var(--glass-top-edge);
+      box-shadow: inset 0 1px 0 var(--glass-top-edge), var(--shadow-card);
+    }
+    @media (min-width: 768px) {
+      .glass, .glass-panel, .glass-water-card, .lg-nav { backdrop-filter: blur(16px) saturate(160%); -webkit-backdrop-filter: blur(16px) saturate(160%); }
+    }
+
+    /* Rotating Colour Ring */
+    @keyframes fx-ring-spin { to { --angle: 360deg; } }
+    .lg-hero::before, .grid > .glass::before, .modal-card::before, .lg-nav::before {
+      content: ""; position: absolute; inset: 0; padding: 1.25px; border-radius: inherit; pointer-events: none; z-index: 2;
+      background: conic-gradient(from var(--angle), transparent 0deg 55deg, var(--a3) 115deg, var(--a) 180deg, var(--a2) 245deg, transparent 305deg 360deg);
+      -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+      -webkit-mask-composite: xor; mask-composite: exclude;
+      animation: fx-ring-spin 7.5s linear infinite; opacity: 0.8;
+    }
+
+    /* Hover/press glow only */
+    :is(.glass, .glass-panel, .card-interactive, .btn-solid)::after {
+      content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 1; opacity: 0;
+      background: radial-gradient(circle at var(--fx-x, 50%) var(--fx-y, 50%), color-mix(in srgb, var(--a) 30%, transparent), transparent 70%);
+      transition: opacity 0.2s ease;
+    }
+    :is(.glass, .glass-panel, .card-interactive, .btn-solid):is(:hover, :active, .fx-press)::after {
+      opacity: 1; filter: blur(8px);
+    }
+
+    .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .lg-chip, .lg-badge {
+      display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 700;
+      background: var(--surface-badge); border: 1px solid var(--surface-badge-border); color: var(--text-primary); cursor: pointer;
+    }
+    .lg-dot { width: 7px; height: 7px; border-radius: 50%; background: #10b981; }
+
+    .lg-hero { padding: 18px; border-radius: 24px; }
+    .lg-big {
+      font-size: 38px; font-weight: 900; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; line-height: 1.05;
+      background: linear-gradient(125deg, var(--text-primary) 15%, var(--a3) 56%, var(--a) 95%);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .muted { font-size: 12px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
+
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .stat-card { padding: 16px; text-align: left; color: var(--text-primary); display: flex; flex-direction: column; gap: 6px; cursor: pointer; }
+    .stat-val { font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .lg-tile { width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; background: color-mix(in srgb, var(--a) 18%, transparent); border: 1px solid var(--glass-border); font-weight: 800; }
+
+    .list { display: flex; flex-direction: column; gap: 8px; }
+    .fx-row {
+      padding: 12px 14px; border-radius: 16px; border: 1px solid var(--glass-border);
+      background: color-mix(in srgb, var(--surface-sub) 60%, transparent);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      content-visibility: auto; contain-intrinsic-size: auto 60px;
+      transition: border-color 0.16s ease, transform 0.2s var(--spring);
+    }
+    .fx-row:hover { border-color: color-mix(in srgb, var(--a) 48%, var(--glass-border)); }
+
+    .input {
+      width: 100%; padding: 10px 13px; border-radius: 14px; border: 1px solid var(--glass-border);
+      background: var(--surface-input); color: var(--text-primary); font-size: 13px;
+    }
+    .input:focus { border-color: var(--a); box-shadow: 0 0 0 3px color-mix(in srgb, var(--a) 24%, transparent), 0 0 14px color-mix(in srgb, var(--a3) 18%, transparent); outline: none; }
+
+    .btn-solid {
+      position: relative; overflow: hidden; border-radius: 14px; padding: 10px 16px; font-size: 13px; font-weight: 700; color: #fff; cursor: pointer;
+      border: 1px solid color-mix(in srgb, var(--a3) 40%, rgba(255,255,255,0.25));
+      background: linear-gradient(135deg, var(--a), var(--a2));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), 0 6px 18px -6px color-mix(in srgb, var(--a) 55%, transparent);
+    }
+    .btn-solid::before {
+      content: ""; position: absolute; inset: -20% -60%; pointer-events: none; z-index: 1;
+      background: linear-gradient(110deg, transparent 35%, rgba(255,255,255,0.28) 50%, transparent 65%);
+      transform: translate3d(-85%, 0, 0); animation: fx-btn-sheen 4.8s ease-in-out infinite;
+    }
+    @keyframes fx-btn-sheen { 0%, 58% { transform: translate3d(-85%,0,0); opacity: 0; } 72% { opacity: 0.9; } 100% { transform: translate3d(85%,0,0); opacity: 0; } }
+
+    .tap, .btn-solid { transition: transform 0.22s var(--spring), border-color 0.16s ease; }
+    .tap:active, .btn-solid:active, .fx-press { transform: scale(0.94) !important; }
+    .fx-rel { position: relative !important; }
+    .fx-ripple-wrap { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; z-index: 3; }
+    .fx-ripple {
+      position: absolute; width: 24px; height: 24px; margin: -12px 0 0 -12px; border-radius: 50%; pointer-events: none;
+      background: radial-gradient(circle, color-mix(in srgb, var(--a3) 65%, #fff 35%), color-mix(in srgb, var(--a) 35%, transparent) 55%, transparent 72%);
+      transform: scale(0); opacity: 0.55; animation: fx-ripple-out 0.65s var(--spring) forwards;
+    }
+    @keyframes fx-ripple-out { to { transform: scale(var(--fx-s, 8)); opacity: 0; } }
+
+    @keyframes fx-rise { from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.985); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
+    .lg-rise { animation: fx-rise 0.36s var(--spring) both; animation-delay: calc(var(--i, 0) * 45ms); }
+
+    /* Nav Bar */
+    .lg-nav-shell { position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(440px, calc(100% - 24px)); z-index: 40; }
+    .lg-nav {
+      position: relative; height: 64px; padding: 6px; border-radius: 99px; display: flex; align-items: center;
+      background: linear-gradient(160deg, color-mix(in srgb, var(--nav-bg) 92%, #fff 8%), var(--nav-bg));
+      backdrop-filter: blur(12px) saturate(160%); -webkit-backdrop-filter: blur(12px) saturate(160%);
+      border: 1px solid var(--nav-border); border-top-color: var(--glass-top-edge);
+      box-shadow: inset 0 1px 0 var(--glass-top-edge), var(--shadow-nav);
+    }
+    .lg-pill {
+      position: absolute; top: 6px; bottom: 6px; left: 6px; width: calc((100% - 12px) / 4); border-radius: 99px; pointer-events: none;
+      background: linear-gradient(135deg, color-mix(in srgb, var(--a) 26%, var(--nav-pill-bg)), color-mix(in srgb, var(--a3) 18%, var(--nav-pill-bg)));
+      border: 1px solid color-mix(in srgb, var(--a3) 48%, var(--nav-pill-border));
+      box-shadow: 0 0 18px -3px color-mix(in srgb, var(--a) 50%, transparent), inset 0 1px 0 rgba(255,255,255,0.26);
+      transition: transform 0.24s var(--spring);
+    }
+    .lg-nb {
+      flex: 1; position: relative; z-index: 2; height: 100%; border: 0; background: none; color: var(--nav-text);
+      font-size: 11px; font-weight: 700; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    }
+    .lg-nb.on { color: var(--nav-text-active); font-weight: 800; }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 100; display: none; align-items: center; justify-content: center; padding: 16px;
+      background: rgba(0, 0, 0, 0.58);
+    }
+    .modal-backdrop.open { display: flex; }
+    @keyframes fx-modal-pop { from { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.94); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
+    .modal-card { width: 100%; max-width: 390px; padding: 20px; border-radius: 24px; animation: fx-modal-pop 0.26s var(--spring) both; }
+
+    :root[data-fx-paused="1"] *, :root[data-fx-paused="1"] *::before, :root[data-fx-paused="1"] *::after,
+    :root[data-fx="lite"] *, :root[data-fx="lite"] *::before, :root[data-fx="lite"] *::after { animation-play-state: paused !important; }
+    :root[data-fx="lite"] .glass, :root[data-fx="lite"] .lg-nav, :root[data-fx="lite"] .modal-card { backdrop-filter: blur(6px) !important; -webkit-backdrop-filter: blur(6px) !important; }
+    :root[data-fx="lite"] .btn-solid::before { opacity: 0 !important; }
+  </style>
+</head>
+<body>
+  <div class="aurora" aria-hidden="true"></div>
+  <main class="app-theme-shell">
+    <header class="glass topbar">
+      <div class="row">
+        <span class="lg-badge"><span class="lg-dot"></span>60fps Glass Preview</span>
+      </div>
+      <div class="row">
+        <button class="lg-chip tap" data-set-theme="light">Light</button>
+        <button class="lg-chip tap" data-set-theme="dark">Dark</button>
+        <button class="lg-chip tap" data-set-theme="evening">Evening</button>
+        <button class="lg-chip tap" id="liteBtn">Lite: Auto</button>
+      </div>
+    </header>
+
+    <section class="glass lg-hero lg-rise" style="--i:0">
+      <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+        <span class="muted">Total Bot Users</span>
+        <button class="btn-solid tap" id="openModalBtn">Open Modal</button>
+      </div>
+      <div class="lg-big">12,840</div>
+      <div style="margin-top:12px;">
+        <input class="input" type="text" placeholder="Search users or test glowing focus ring..." />
+      </div>
+    </section>
+
+    <section class="grid">
+      <button class="glass stat-card tap lg-rise" style="--i:1">
+        <span class="lg-tile">F</span>
+        <span class="stat-val">418</span>
+        <span class="muted">Files</span>
+      </button>
+      <button class="glass stat-card tap lg-rise" style="--i:2">
+        <span class="lg-tile">L</span>
+        <span class="stat-val">96</span>
+        <span class="muted">Links</span>
+      </button>
+    </section>
+
+    <section class="glass" style="padding:14px;">
+      <div class="muted" style="margin-bottom:10px;">Static Glass Rows (No Ring, No Nested Blur)</div>
+      <div class="list">
+        <div class="fx-row tap"><span>Welcome Template</span><span class="lg-chip">Active</span></div>
+        <div class="fx-row tap"><span>Sub Force Channel</span><span class="lg-chip">Verified</span></div>
+        <div class="fx-row tap"><span>AI Failover Engine</span><span class="lg-chip">Ready</span></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="lg-nav-shell">
+    <nav class="lg-nav" id="nav">
+      <div class="lg-pill" id="pill"></div>
+      <button class="lg-nb on tap" data-idx="0">Dashboard</button>
+      <button class="lg-nb tap" data-idx="1">Files</button>
+      <button class="lg-nb tap" data-idx="2">Filters</button>
+      <button class="lg-nb tap" data-idx="3">More</button>
+    </nav>
+  </div>
+
+  <div class="modal-backdrop" id="modal">
+    <div class="glass-panel modal-card">
+      <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+        <strong>Springy Modal Pop-in</strong>
+        <button class="lg-chip tap" id="closeModalBtn">Close</button>
+      </div>
+      <p style="font-size:13px; color:var(--text-secondary); margin:0 0 14px;">
+        Single backdrop-filter layer on modal card with rotating theme ring and zero nested blur.
+      </p>
+      <button class="btn-solid tap" style="width:100%;" id="confirmModalBtn">Save Changes</button>
+    </div>
+  </div>
+
+  <script>
+    const root = document.documentElement;
+    const liteBtn = document.getElementById('liteBtn');
+    const syncLiteLabel = () => {
+      liteBtn.textContent = root.getAttribute('data-fx') === 'lite' ? 'Lite: ON' : 'Lite: OFF';
+    };
+    if ((navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4) {
+      root.setAttribute('data-fx', 'lite');
+    }
+    syncLiteLabel();
+
+    liteBtn.addEventListener('click', () => {
+      if (root.getAttribute('data-fx') === 'lite') root.removeAttribute('data-fx');
+      else root.setAttribute('data-fx', 'lite');
+      syncLiteLabel();
+    });
+
+    document.querySelectorAll('[data-set-theme]').forEach(btn => {
+      btn.addEventListener('click', () => root.setAttribute('data-theme', btn.dataset.setTheme));
+    });
+
+    const modal = document.getElementById('modal');
+    document.getElementById('openModalBtn').addEventListener('click', () => modal.classList.add('open'));
+    ['closeModalBtn', 'confirmModalBtn'].forEach(id =>
+      document.getElementById(id).addEventListener('click', () => modal.classList.remove('open'))
+    );
+    modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.remove('open'); });
+
+    const pill = document.getElementById('pill');
+    document.querySelectorAll('.lg-nb').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.lg-nb').forEach(b => b.classList.remove('on'));
+        btn.classList.add('on');
+        pill.style.transform = `translate3d(${Number(btn.dataset.idx) * 100}%, 0, 0)`;
+      });
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) root.setAttribute('data-fx-paused', '1');
+      else root.removeAttribute('data-fx-paused');
+    });
+
+    document.addEventListener('pointerdown', (ev) => {
+      const el = ev.target?.closest?.('button, .tap, .btn-solid, .lg-nb');
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const x = ev.clientX ? ev.clientX - rect.left : rect.width / 2;
+      const y = ev.clientY ? ev.clientY - rect.top : rect.height / 2;
+      el.style.setProperty('--fx-x', Math.round((x / rect.width) * 100) + '%');
+      el.style.setProperty('--fx-y', Math.round((y / rect.height) * 100) + '%');
+      el.classList.add('fx-press');
+      const clear = () => el.classList.remove('fx-press');
+      el.addEventListener('pointerup', clear, { once: true });
+      el.addEventListener('pointercancel', clear, { once: true });
+      setTimeout(clear, 220);
+      if (root.getAttribute('data-fx') === 'lite') return;
+      const needRel = getComputedStyle(el).position === 'static';
+      if (needRel) el.classList.add('fx-rel');
+      const wrap = document.createElement('span');
+      wrap.className = 'fx-ripple-wrap';
+      const dot = document.createElement('span');
+      dot.className = 'fx-ripple';
+      dot.style.left = x + 'px'; dot.style.top = y + 'px';
+      dot.style.setProperty('--fx-s', String(Math.max(4, Math.ceil(Math.hypot(rect.width, rect.height) / 12))));
+      wrap.appendChild(dot); el.appendChild(wrap);
+      setTimeout(() => { wrap.remove(); if (needRel && !el.querySelector('.fx-ripple-wrap')) el.classList.remove('fx-rel'); }, 700);
+    }, { passive: true });
+  </script>
+</body>
+</html>

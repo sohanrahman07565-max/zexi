@@ -27,6 +27,7 @@ import {
   stripStyleFromReplyMarkup,
   CustomEmojiRule,
   sanitizeCustomEmojiRules,
+  mergeCustomEmojiRules,
   buildCustomEmojiMapFromRules,
   isValidTargetEmoji,
   isValidCustomEmojiId,
@@ -34,11 +35,13 @@ import {
 } from './customEmoji';
 import {
   composeTelegramInlineButton,
-  InlineButtonStyle
+  InlineButtonStyle,
+  isValidInlineButtonUrl
 } from './inlineButtons';
 import {
   runAIAgentWithFailover,
   AIConversationTurn,
+  AIPhase,
   AIToolExecutor,
   NORMAL_USER_ADMIN_REFUSAL,
   buildNonAdminRefusalMessage,
@@ -54,7 +57,11 @@ import {
   sanitizeHallucinatedBotLinks,
   sanitizeOutboundAIText,
   normalizeToolAction,
-  redactAISecrets
+  redactAISecrets,
+  sanitizeInstructionList,
+  sanitizeProviderList,
+  isValidExternalAiBaseUrl,
+  maskSecretKey
 } from './aiAgent';
 import {
   convertAudioBufferWithFfmpeg,
@@ -65,6 +72,7 @@ import {
   buildBotDocsSnapshot,
   formatBotDocsForAI
 } from './botDocs';
+import { emitAIConsoleExecLog, getRecentLiveLogs, clearLiveLogs } from './liveLogs';
 
 export const botTokenContext = new AsyncLocalStorage<string>();
 export const botIdContext = new AsyncLocalStorage<string>();
@@ -162,6 +170,7 @@ interface AIAgentSession {
 }
 
 const activeAISessions: Map<string, AIAgentSession> = new Map();
+const activeAITurnKeys: Set<string> = new Set();
 const addSessionLocks: Map<string, Promise<void>> = new Map();
 async function withAddSessionLock<T>(fromId: string, fn: () => Promise<T>): Promise<T> {
   const prev = addSessionLocks.get(fromId) || Promise.resolve();
@@ -2898,7 +2907,7 @@ export class TelegramService {
     const tplKey = action === 'ban' ? 'GROUP_BAN_NOTICE' : 'GROUP_MUTE_NOTICE';
     const tpl = await storage.getTemplate(tplKey).catch(() => null);
     const fallbackTpl = action === 'ban'
-      ? "🚫 <b>User Banned</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n⏱ <b>Duration:</b> <code>{duration}</code>\n📝 <b>Reason:</b> <i>{reason}</i>\n🛡️ <b>Admin:</b> {admin}"
+      ? "������ <b>User Banned</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n⏱ <b>Duration:</b> <code>{duration}</code>\n📝 <b>Reason:</b> <i>{reason}</i>\n🛡️ <b>Admin:</b> {admin}"
       : "🔇 <b>User Muted</b>\n\n👤 <b>User:</b> {user}\n🆔 <b>User ID:</b> <code>{user_id}</code>\n⏱ <b>Duration:</b> <code>{duration}</code>\n📝 <b>Reason:</b> <i>{reason}</i>\n🛡️ <b>Admin:</b> {admin}";
 
     const confirmationText = this.renderMessageTemplate(
@@ -8483,47 +8492,63 @@ export class TelegramService {
     session.lastActivityAt = Date.now();
     this.scheduleAISessionIdleTimeout(session, idleMins * 60_000);
 
-    type AIPhase = 'thinking' | 'working' | 'writing';
+    const turnKey = session.key || this.buildAISessionKey(chatId, fromId);
+    if (activeAITurnKeys.has(turnKey)) {
+      return;
+    }
+    activeAITurnKeys.add(turnKey);
+
     let statusMessageId: number | null = null;
     let currentPhase: AIPhase | null = null;
+    let errorSent = false;
+    let phaseQueue: Promise<void> = Promise.resolve();
 
     const getPhaseHtml = (phase: AIPhase): string => {
       switch (phase) {
-        case 'thinking':
-          return '💭 <b>Thinking...</b>';
+        case 'running_command':
+          return '⚡ <b>Running command...</b>';
         case 'working':
           return '⚙️ <b>Working...</b>';
+        case 'thinking':
+          return '💭 <b>Thinking...</b>';
         case 'writing':
           return '✍️ <b>Writing...</b>';
       }
     };
 
-    const setAIPhase = async (phase: AIPhase): Promise<void> => {
-      if (currentPhase === phase) return;
-      currentPhase = phase;
-      const html = getPhaseHtml(phase);
-      if (!statusMessageId) {
-        const sent = await this.callTelegramApi('sendMessage', {
-          chat_id: chatId,
-          text: html,
-          parse_mode: 'HTML',
-          ...(isGroup && message.message_id ? { reply_to_message_id: message.message_id } : {}),
-          ...(message.message_thread_id ? { message_thread_id: message.message_thread_id } : {})
-        }).catch(() => null);
-        if (sent?.ok && sent?.result?.message_id) {
-          statusMessageId = Number(sent.result.message_id);
-        }
-      } else {
-        await this.callTelegramApi('editMessageText', {
-          chat_id: chatId,
-          message_id: statusMessageId,
-          text: html,
-          parse_mode: 'HTML'
-        }).catch(() => {});
-      }
+    const setAIPhase = (phase: AIPhase): Promise<void> => {
+      phaseQueue = phaseQueue
+        .catch(() => {})
+        .then(async () => {
+          if (errorSent) return;
+          if (currentPhase === phase) return;
+          currentPhase = phase;
+          const html = getPhaseHtml(phase);
+          if (!statusMessageId) {
+            const sent = await this.callTelegramApi('sendMessage', {
+              chat_id: chatId,
+              text: html,
+              parse_mode: 'HTML',
+              ...(isGroup && message.message_id ? { reply_to_message_id: message.message_id } : {}),
+              ...(message.message_thread_id ? { message_thread_id: message.message_thread_id } : {})
+            }).catch(() => null);
+            if (sent?.ok && sent?.result?.message_id) {
+              statusMessageId = Number(sent.result.message_id);
+            }
+          } else {
+            await this.callTelegramApi('editMessageText', {
+              chat_id: chatId,
+              message_id: statusMessageId,
+              text: html,
+              parse_mode: 'HTML'
+            }).catch(() => {});
+          }
+        });
+      return phaseQueue;
     };
 
     const cleanupStatusBubble = async (): Promise<void> => {
+      await phaseQueue.catch(() => {});
       if (statusMessageId) {
         const toDelete = statusMessageId;
         statusMessageId = null;
@@ -8534,11 +8559,60 @@ export class TelegramService {
       }
     };
 
+    const sendSingleErrorAndStopRun = async (errorHtml: string): Promise<void> => {
+      if (errorSent) return;
+      errorSent = true;
+      this.clearAISession(chatId, fromId);
+      await phaseQueue.catch(() => {});
+
+      const stopHint = `\n\n⏹ <i>AI stopped due to an error. Send <code>/ai</code> anytime to retry.</i>`;
+      const fullHtml = errorHtml.includes('/ai') ? errorHtml : `${errorHtml}${stopHint}`;
+
+      if (statusMessageId) {
+        const targetMsgId = statusMessageId;
+        statusMessageId = null;
+        const editRes = await this.callTelegramApi('editMessageText', {
+          chat_id: chatId,
+          message_id: targetMsgId,
+          text: fullHtml.slice(0, 4090),
+          parse_mode: 'HTML'
+        }).catch(() => null);
+        if (editRes?.ok) {
+          return;
+        }
+        await this.callTelegramApi('deleteMessage', {
+          chat_id: chatId,
+          message_id: targetMsgId
+        }).catch(() => {});
+      }
+
+      const sent = await this.callTelegramApi('sendMessage', {
+        chat_id: chatId,
+        text: fullHtml.slice(0, 4090),
+        parse_mode: 'HTML',
+        ...(isGroup && message.message_id ? { reply_to_message_id: message.message_id } : {}),
+        ...(message.message_thread_id ? { message_thread_id: message.message_thread_id } : {})
+      }).catch(() => null);
+      if (sent?.ok) return;
+
+      const plain = this.stripHtmlToPlainFallback(fullHtml).slice(0, 4090);
+      if (!plain) return;
+      await this.callTelegramApi('sendMessage', {
+        chat_id: chatId,
+        text: plain,
+        ...(isGroup && message.message_id ? { reply_to_message_id: message.message_id } : {}),
+        ...(message.message_thread_id ? { message_thread_id: message.message_thread_id } : {})
+      }).catch(() => {});
+    };
+
     const deliverFinalReply = async (
       textHtml: string,
       extraParams?: Record<string, any>
     ): Promise<void> => {
+      if (errorSent) return;
       await setAIPhase('writing');
+      if (errorSent) return;
+
       const chunks = this.splitTelegramHtmlMessage(textHtml, 3900);
       const firstChunk = chunks[0] || '';
 
@@ -8642,11 +8716,24 @@ export class TelegramService {
         [...session.history].reverse().find((t) => t.role === 'assistant')?.text || '';
 
       const executeAITool: AIToolExecutor = async (rawToolName, rawArgs = {}) => {
-        await setAIPhase('working');
+        await setAIPhase('running_command');
         const action = normalizeToolAction(rawToolName, rawArgs);
+        if (action.type === 'none') {
+          return {
+            ok: false,
+            data: {
+              error: 'SOURCE_CODE_FORBIDDEN',
+              tool: rawToolName,
+              message: 'Only approved data & per-bot console tools are allowed; unknown or source-code actions are blocked.'
+            },
+            actionEffect: { type: 'none' },
+            naturalSummary: 'Action blocked: only approved data and console tools are permitted.'
+          };
+        }
         const currentItems = await storage.getItems().catch(() => allItems);
         const deliverableItems = currentItems.filter(isItemActiveAndDeliverable);
         const queryText = effectiveUserText;
+        await setAIPhase('working');
 
         if (action.type === 'deliver_item') {
           if (isConversationalFollowUpWithoutNewItemRequest(queryText, deliverableItems, lastAssistantTurnText)) {
@@ -8892,37 +8979,83 @@ export class TelegramService {
             };
           }
 
-          if (action.type === 'admin_start_add') {
-            const adminRec = await storage.getAdmin(fromId).catch(() => undefined);
-            const hasAddPerm = !adminRec || adminRec.role === 'owner' || adminRec.permissions?.files_add !== false;
-            if (!hasAddPerm) {
-              return {
-                ok: false,
-                data: { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) },
-                actionEffect: { type: 'none' },
-                naturalSummary: buildNonAdminRefusalMessage(queryText),
-                stopAfterTool: true
-              };
-            }
+          const consoleStartedAt = Date.now();
+          const consoleScopeBotId = this.getCurrentBotScopeKey();
+          const finishAdminTool = (
+            ok: boolean,
+            data: Record<string, any>,
+            summary: string,
+            actionEffect: any = { type: 'none' },
+            stopAfterTool: boolean = false
+          ) => {
+            emitAIConsoleExecLog({
+              botId: consoleScopeBotId,
+              actorId: fromId,
+              actorName: session.name || session.username || fromId,
+              command: action.type,
+              params: {
+                ...(rawArgs && typeof rawArgs === 'object' ? rawArgs : {}),
+                ...(action.operation ? { operation: action.operation } : {})
+              },
+              ok,
+              result: summary,
+              durationMs: Date.now() - consoleStartedAt
+            });
             return {
-              ok: true,
-              data: { uploadCaptureReady: true, mode: action.valueString || 'file' },
-              actionEffect: { type: 'admin_start_add', valueString: action.valueString || 'file' },
-              naturalSummary: 'Please send the file, link, or text here now to save it.',
-              stopAfterTool: true
+              ok,
+              data,
+              actionEffect,
+              naturalSummary: summary,
+              ...(stopAfterTool ? { stopAfterTool: true } : {})
             };
+          };
+
+          const adminRec = await storage.getAdmin(fromId).catch(() => undefined);
+          const hasAdminPerm = (perm: keyof AdminUser['permissions']) =>
+            !adminRec || adminRec.role === 'owner' || adminRec.permissions?.[perm] !== false;
+
+          try {
+          if (action.type === 'admin_start_add') {
+            if (!hasAdminPerm('files_add')) {
+              return finishAdminTool(false, { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) }, buildNonAdminRefusalMessage(queryText), { type: 'none' }, true);
+            }
+            return finishAdminTool(
+              true,
+              { uploadCaptureReady: true, mode: action.valueString || 'file' },
+              'Please send the file, link, or text here now to save it.',
+              { type: 'admin_start_add', valueString: action.valueString || 'file' },
+              true
+            );
           }
 
           let summaryText = '';
           let toolData: Record<string, any> = {};
+          let toolOk = true;
 
           if (action.type === 'admin_stats') {
-            const totalUsers = await storage.getTotalUserCount().catch(() => 0);
+            const usersList = await storage.getBotUsers().catch(() => []);
+            const totalUsers = usersList.length || (await storage.getTotalUserCount().catch(() => 0));
+            const bannedUsers = usersList.filter((u) => Boolean(u.isBanned)).length;
+            const mutedUsers = usersList.filter((u) => Boolean(u.isMuted)).length;
+            const nowMs = Date.now();
+            const activeUsers24h = usersList.filter((u) => {
+              const t = u.lastActiveAt ? Date.parse(u.lastActiveAt) : 0;
+              return Number.isFinite(t) && t > 0 && nowMs - t <= 86_400_000;
+            }).length;
             const activeCount = currentItems.filter((i) => i.status !== 'disabled').length;
             const disabledCount = currentItems.filter((i) => i.status === 'disabled').length;
             const maintCount = currentItems.filter((i) => i.maintenance).length;
-            toolData = { totalUsers, totalItems: currentItems.length, activeItems: activeCount, disabledItems: disabledCount, maintenanceItems: maintCount };
-            summaryText = `Live Stats — Items: ${activeCount}/${currentItems.length} active, Users: ${totalUsers}.`;
+            toolData = {
+              totalUsers,
+              bannedUsers,
+              mutedUsers,
+              activeUsers24h,
+              totalItems: currentItems.length,
+              activeItems: activeCount,
+              disabledItems: disabledCount,
+              maintenanceItems: maintCount
+            };
+            summaryText = `Live Database Stats — Users: ${totalUsers} (Banned: ${bannedUsers}, Muted: ${mutedUsers}, Active 24h: ${activeUsers24h}), Items: ${activeCount}/${currentItems.length} active.`;
           } else if (action.type === 'admin_list_files') {
             const q = String(action.query || '').trim().toLowerCase();
             const filtered = q
@@ -8977,16 +9110,8 @@ export class TelegramService {
                 ? `Active Filters (${activeFilters.length}): ${activeFilters.slice(0, 15).map((f) => `${f.name} [${f.triggers.slice(0, 2).join(', ')}]`).join('; ')}`
                 : 'No active filters configured.';
           } else if (action.type === 'admin_create_item') {
-            const adminRec = await storage.getAdmin(fromId).catch(() => undefined);
-            const hasAddPerm = !adminRec || adminRec.role === 'owner' || adminRec.permissions?.files_add !== false;
-            if (!hasAddPerm) {
-              return {
-                ok: false,
-                data: { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) },
-                actionEffect: { type: 'none' },
-                naturalSummary: buildNonAdminRefusalMessage(queryText),
-                stopAfterTool: true
-              };
+            if (!hasAdminPerm('files_add')) {
+              return finishAdminTool(false, { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) }, buildNonAdminRefusalMessage(queryText), { type: 'none' }, true);
             }
 
             const cleanUrl = String(action.url || '').trim();
@@ -8994,13 +9119,17 @@ export class TelegramService {
             const cleanName = String(action.name || action.query || '').trim();
 
             if (!cleanUrl && !cleanContent) {
-              return {
-                ok: true,
-                data: { uploadCaptureReady: true, mode: action.valueString || 'file' },
-                actionEffect: { type: 'admin_start_add', valueString: action.valueString || 'file' },
-                naturalSummary: 'Please send the file, link, or text here now to save it.',
-                stopAfterTool: true
-              };
+              return finishAdminTool(
+                true,
+                { uploadCaptureReady: true, mode: action.valueString || 'file' },
+                'Please send the file, link, or text here now to save it.',
+                { type: 'admin_start_add', valueString: action.valueString || 'file' },
+                true
+              );
+            }
+
+            if (cleanUrl && !isValidInlineButtonUrl(cleanUrl)) {
+              return finishAdminTool(false, { created: false, error: 'Invalid link URL' }, 'Link URL must be a valid http://, https://, or tg:// URL.');
             }
 
             const resolvedName =
@@ -9019,6 +9148,8 @@ export class TelegramService {
             const firstTrig = rawTriggers[0] || '';
             const inferredTriggerType: 'hashtag' | 'slash' | 'normal' =
               firstTrig.startsWith('#') ? 'hashtag' : firstTrig.startsWith('/') ? 'slash' : 'normal';
+            const cleanButtonText = action.buttonText ? String(action.buttonText).trim().slice(0, 80) : undefined;
+            const resolvedOpenMode = action.openMode === 'webapp' ? ('webapp' as const) : ('browser' as const);
             const newItem: ItemRecord = {
               id: newId,
               type: isLink ? 'link' : 'file',
@@ -9029,11 +9160,13 @@ export class TelegramService {
               ...(isLink
                 ? {
                     url: cleanUrl,
-                    openMode: 'browser' as const,
+                    openMode: resolvedOpenMode,
+                    ...(cleanButtonText ? { buttonText: cleanButtonText } : {}),
                     ...(cleanContent ? { replyMessage: cleanContent, caption: cleanContent } : {})
                   }
                 : {
                     isTextOnly: true,
+                    ...(cleanButtonText ? { buttonText: cleanButtonText } : {}),
                     replyMessage: cleanContent,
                     caption: cleanContent
                   }),
@@ -9062,20 +9195,34 @@ export class TelegramService {
               type: isLink ? 'link' : 'text',
               triggers: rawTriggers,
               inFiltersList: newItem.inFiltersList,
+              ...(cleanButtonText ? { buttonText: cleanButtonText } : {}),
               ...(cleanBotHandle ? { botFileLink: `https://t.me/${cleanBotHandle}?start=${itemPayload}` } : {})
             };
             summaryText = `Created ${isLink ? 'link' : 'text'} item "${resolvedName}" (triggers: ${rawTriggers.join(', ')}).`;
           } else if (action.type === 'admin_edit_item') {
+            if (!hasAdminPerm('files_edit')) {
+              return finishAdminTool(false, { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) }, buildNonAdminRefusalMessage(queryText), { type: 'none' }, true);
+            }
             const target =
               (action.itemId ? currentItems.find((i) => i.id === action.itemId) : undefined) ||
               this.findMatchingItemForAI(currentItems, action.itemId, action.query, action.name || queryText);
             if (!target) {
-              return {
-                ok: false,
-                data: { updated: false, message: 'No matching item found in DATA_DIR.' },
-                actionEffect: { type: 'none' },
-                naturalSummary: 'Could not find a matching stored item to edit.'
-              };
+              const suggestions = searchMatchingItemsForAI(currentItems, action.query || action.name || queryText, 6).map((i) => ({
+                id: i.id,
+                name: i.name,
+                status: i.status || 'active',
+                triggers: i.triggers.slice(0, 3)
+              }));
+              return finishAdminTool(
+                false,
+                { updated: false, suggestions, message: 'No matching item found in DATA_DIR. Retry using exact itemId or name from suggestions.' },
+                suggestions.length > 0
+                  ? `Could not find an exact match. Closest items: ${suggestions.map((s) => `${s.name} (${s.id})`).join(', ')}.`
+                  : 'Could not find a matching stored item to edit.'
+              );
+            }
+            if (action.url && String(action.url).trim() && !isValidInlineButtonUrl(String(action.url).trim())) {
+              return finishAdminTool(false, { updated: false, message: 'Invalid URL' }, 'Link URL must be a valid http://, https://, or tg:// URL.');
             }
             const nextTriggers =
               Array.isArray(action.triggers) && action.triggers.length > 0
@@ -9093,6 +9240,8 @@ export class TelegramService {
               triggers: nextTriggers,
               rawKeyword: nextTriggers.join(', '),
               ...(action.url && String(action.url).trim() ? { url: String(action.url).trim() } : {}),
+              ...(action.buttonText && String(action.buttonText).trim() ? { buttonText: String(action.buttonText).trim().slice(0, 80) } : {}),
+              ...(action.openMode ? { openMode: action.openMode } : {}),
               ...(nextContent !== undefined ? { replyMessage: nextContent, caption: nextContent } : {}),
               ...(action.enabled !== undefined ? { status: action.enabled ? 'active' : 'disabled' } : {}),
               ...(action.maintenance !== undefined ? { maintenance: Boolean(action.maintenance) } : {}),
@@ -9123,18 +9272,29 @@ export class TelegramService {
             };
             summaryText = `Updated item "${updated.name}".`;
           } else if (action.type === 'admin_delete_item') {
+            if (!hasAdminPerm('files_delete')) {
+              return finishAdminTool(false, { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) }, buildNonAdminRefusalMessage(queryText), { type: 'none' }, true);
+            }
             const target =
               (action.itemId ? currentItems.find((i) => i.id === action.itemId) : undefined) ||
               this.findMatchingItemForAI(currentItems, action.itemId, action.query, queryText);
             if (!target) {
-              return {
-                ok: false,
-                data: { deleted: false, message: 'No matching item found in DATA_DIR.' },
-                actionEffect: { type: 'none' },
-                naturalSummary: 'Could not find a matching stored item to delete.'
-              };
+              const suggestions = searchMatchingItemsForAI(currentItems, action.query || queryText, 6).map((i) => ({
+                id: i.id,
+                name: i.name,
+                status: i.status || 'active',
+                triggers: i.triggers.slice(0, 3)
+              }));
+              return finishAdminTool(
+                false,
+                { deleted: false, suggestions, message: 'No matching item found in DATA_DIR. Retry using exact itemId or name from suggestions.' },
+                suggestions.length > 0
+                  ? `Could not find an exact match to delete. Closest items: ${suggestions.map((s) => `${s.name} (${s.id})`).join(', ')}.`
+                  : 'Could not find a matching stored item to delete.'
+              );
             }
             const deletedOk = await storage.deleteItem(target.id);
+            toolOk = deletedOk;
             toolData = { deleted: deletedOk, id: target.id, name: target.name };
             summaryText = deletedOk
               ? `Deleted "${target.name}" from storage.`
@@ -9194,16 +9354,20 @@ export class TelegramService {
               list.find((t) => t.key.toLowerCase().includes(q) || t.name.toLowerCase().includes(q));
 
             if (!matchedTpl) {
-              return {
-                ok: false,
-                data: { updated: false, message: 'No matching message template found. Call admin_list_templates first to inspect keys.' },
-                actionEffect: { type: 'none' },
-                naturalSummary: 'Could not find that message template. Try listing templates first.'
-              };
+              return finishAdminTool(
+                false,
+                {
+                  updated: false,
+                  availableTemplateKeys: list.slice(0, 25).map((t) => ({ key: t.key, name: t.name })),
+                  message: 'No matching message template found. Retry with one of the exact availableTemplateKeys.'
+                },
+                'Could not find that message template. Try one of the available template keys.'
+              );
             }
 
             if (action.reset) {
               const resetRes = await storage.resetTemplate(matchedTpl.key);
+              toolOk = Boolean(resetRes);
               toolData = {
                 updated: Boolean(resetRes),
                 reset: true,
@@ -9216,12 +9380,11 @@ export class TelegramService {
             } else {
               const nextContent = String(action.content ?? action.message ?? '').trim();
               if (!nextContent) {
-                return {
-                  ok: false,
-                  data: { updated: false, message: 'Template content cannot be empty unless reset is true.' },
-                  actionEffect: { type: 'none' },
-                  naturalSummary: 'Please specify the new template text.'
-                };
+                return finishAdminTool(
+                  false,
+                  { updated: false, message: 'Template content cannot be empty unless reset is true.' },
+                  'Please specify the new template text.'
+                );
               }
               await storage.updateTemplate(matchedTpl.key, nextContent);
               toolData = { updated: true, key: matchedTpl.key, name: matchedTpl.name };
@@ -9231,12 +9394,19 @@ export class TelegramService {
             const target = this.findMatchingItemForAI(currentItems, action.itemId, action.query, queryText) ||
               currentItems.find((i) => action.itemId && i.id === action.itemId);
             if (!target) {
-              return {
-                ok: false,
-                data: { updated: false, message: 'No matching item found in DATA_DIR.' },
-                actionEffect: { type: 'none' },
-                naturalSummary: 'Could not find a matching stored item to update.'
-              };
+              const suggestions = searchMatchingItemsForAI(currentItems, action.query || queryText, 6).map((i) => ({
+                id: i.id,
+                name: i.name,
+                status: i.status || 'active',
+                maintenance: Boolean(i.maintenance)
+              }));
+              return finishAdminTool(
+                false,
+                { updated: false, suggestions, message: 'No matching item found in DATA_DIR. Retry with an exact itemId or name from suggestions.' },
+                suggestions.length > 0
+                  ? `Could not find an exact match. Closest items: ${suggestions.map((s) => `${s.name} (${s.id})`).join(', ')}.`
+                  : 'Could not find a matching stored item to update.'
+              );
             }
             if (action.type === 'admin_toggle_item') {
               const nextStatus = action.enabled === false ? 'disabled' : 'active';
@@ -9456,20 +9626,29 @@ export class TelegramService {
                 : `${isMute ? 'Muted' : 'Unmuted'} ${succeeded.length} user(s)${succeeded.length ? `: ${succeeded.join(', ')}` : ''}${skipped.length ? `. Skipped: ${skipped.join(', ')}` : ''}.`;
           } else if (action.type === 'admin_list_users') {
             const users = await storage.getBotUsers().catch(() => []);
+            const bannedCount = users.filter((u) => Boolean(u.isBanned)).length;
+            const mutedCount = users.filter((u) => Boolean(u.isMuted)).length;
             const q = String(action.query || '').trim().toLowerCase();
             const filtered = users.filter((u) => {
               if (!q) return true;
               if (q === 'banned') return Boolean(u.isBanned);
               if (q === 'muted') return Boolean(u.isMuted);
+              if (q === 'admins' || q === 'admin') return Boolean(u.isAdmin);
               const hay = `${u.id} ${u.username || ''} ${u.firstName || ''} ${u.lastName || ''}`.toLowerCase();
               return hay.includes(q);
             });
+            const listedSlice = filtered.slice(0, action.limit || 25);
             toolData = {
               total: filtered.length,
-              users: filtered.slice(0, 25).map((u) => ({
+              totalRegisteredUsers: users.length,
+              shownCount: listedSlice.length,
+              bannedCount,
+              mutedCount,
+              users: listedSlice.map((u) => ({
                 id: u.id,
                 name: [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || u.username || u.id,
                 username: u.username || '',
+                isAdmin: Boolean(u.isAdmin),
                 isBanned: Boolean(u.isBanned),
                 isMuted: Boolean(u.isMuted),
                 lastActiveAt: u.lastActiveAt
@@ -9477,8 +9656,8 @@ export class TelegramService {
             };
             summaryText =
               filtered.length > 0
-                ? `Found ${filtered.length} user(s): ${filtered.slice(0, 10).map((u) => `${[u.firstName, u.lastName].filter(Boolean).join(' ') || u.username || u.id} (${u.id})`).join(', ')}`
-                : 'No matching users found.';
+                ? `Found ${filtered.length} matching user(s) out of ${users.length} total registered users (showing top ${listedSlice.length}): ${listedSlice.slice(0, 10).map((u) => `${[u.firstName, u.lastName].filter(Boolean).join(' ') || u.username || u.id} (${u.id})`).join(', ')}`
+                : `No matching users found (Total registered users in DATA_DIR: ${users.length}).`;
           } else if (action.type === 'admin_ban_info') {
             const lookupToken =
               String(action.targetUserId || '').trim() ||
@@ -9594,6 +9773,19 @@ export class TelegramService {
                         chatId: String(chatId)
                       }).catch(() => {});
 
+                      emitAIConsoleExecLog({
+                        botId: consoleScopeBotId,
+                        actorId: fromId,
+                        actorName: session.name || session.username || fromId,
+                        command: 'admin_broadcast_completed',
+                        params: { total: bRes.total, sent: bRes.sent, failed: bRes.failed, timedOut: bRes.timedOut, cancelled: bRes.cancelled },
+                        ok: bRes.sent > 0 || bRes.total === 0,
+                        result: bRes.timedOut
+                          ? `Broadcast stopped at 60s timeout: ${bRes.sent}/${bRes.total} sent, ${bRes.failed} failed (${bRes.cancelled} cancelled)`
+                          : `Broadcast completed: ${bRes.sent}/${bRes.total} sent, ${bRes.failed} failed`,
+                        durationMs: bRes.durationMs
+                      });
+
                       const secLabel = `${(bRes.durationMs / 1000).toFixed(1)}s`;
                       const reportHtml = bRes.timedOut
                         ? `⏰ <b>Broadcast Stopped (1-Minute Timeout)</b>\n\n` +
@@ -9629,6 +9821,9 @@ export class TelegramService {
               }
             }
           } else if (action.type === 'admin_update_settings') {
+            if (!hasAdminPerm('settings_edit')) {
+              return finishAdminTool(false, { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) }, buildNonAdminRefusalMessage(queryText), { type: 'none' }, true);
+            }
             const key = String(action.settingKey || '').trim();
             const liveSettings = await storage.getSettings().catch(() => settings);
             const booleanSettingKeys = new Set([
@@ -9636,10 +9831,14 @@ export class TelegramService {
               'forceSubEnabled',
               'autoDeleteDeliveryEnabled',
               'welcomeMessageEnabled',
+              'welcomeAutoDeleteEnabled',
               'linkDeleteEnabled',
               'antiForwardEnabled',
               'banEnabled',
               'muteEnabled',
+              'cleanServiceEnabled',
+              'guestLikesEnabled',
+              'autoDeleteNoticeEnabled',
               'autoApproveJoinRequests'
             ]);
             if (booleanSettingKeys.has(key)) {
@@ -9657,6 +9856,31 @@ export class TelegramService {
               await storage.updateSettings({ deliveryTimeoutMinutes: mins, autoDeleteDeliveryEnabled: true });
               toolData = { settingKey: key, value: mins };
               summaryText = `Updated auto-delete timeout to ${mins} minutes.`;
+            } else if (key === 'welcomeAutoDeleteSeconds') {
+              const rawSecs = Number(action.valueNumber ?? action.valueString);
+              const secs = Math.max(1, Math.min(86400, Math.round(Number.isFinite(rawSecs) ? rawSecs : 60)));
+              await storage.updateSettings({ welcomeAutoDeleteSeconds: secs, welcomeAutoDeleteEnabled: true });
+              toolData = { settingKey: key, value: secs };
+              summaryText = `Updated welcome auto-delete timer to ${secs} second(s).`;
+            } else if (key === 'groupWarningLimit') {
+              const rawLimit = Number(action.valueNumber ?? action.valueString);
+              const limit = Math.max(1, Math.min(100, Math.round(Number.isFinite(rawLimit) ? rawLimit : 3)));
+              await storage.updateSettings({ groupWarningLimit: limit });
+              toolData = { settingKey: key, value: limit };
+              summaryText = `Updated group warning limit to ${limit}.`;
+            } else if (key === 'groupWarningMode') {
+              const modeRaw = String(action.valueString || action.query || '').trim().toLowerCase();
+              const warnMode: 'ban' | 'mute' | 'kick' =
+                modeRaw === 'mute' ? 'mute' : modeRaw === 'kick' ? 'kick' : 'ban';
+              await storage.updateSettings({ groupWarningMode: warnMode });
+              toolData = { settingKey: key, value: warnMode };
+              summaryText = `Updated group warning mode to ${warnMode.toUpperCase()}.`;
+            } else if (key === 'forceJoinMode') {
+              const nextMode = String(action.valueString || '').trim().toLowerCase() === 'request_only' ? 'request_only' : 'auto_join';
+              await storage.updateSettings({ forceJoinMode: nextMode });
+              this.invalidateForceSubCache();
+              toolData = { settingKey: key, value: nextMode };
+              summaryText = `Updated Force Join Mode to ${nextMode}.`;
             } else if (key === 'aiIdleTimeoutMinutes') {
               const rawMins = Number(action.valueNumber ?? action.valueString);
               const mins = Math.max(1, Math.min(120, Math.round(Number.isFinite(rawMins) ? rawMins : 5)));
@@ -9676,10 +9900,14 @@ export class TelegramService {
               toolData = { settingKey: key, value: days };
               summaryText = `Updated AI Memory retention to ${days} day(s).`;
             } else {
+              toolOk = false;
               toolData = { error: `Unsupported setting key: ${key}` };
               summaryText = `Unsupported setting key "${key}".`;
             }
           } else if (action.type === 'admin_update_docs') {
+            if (!hasAdminPerm('settings_edit')) {
+              return finishAdminTool(false, { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) }, buildNonAdminRefusalMessage(queryText), { type: 'none' }, true);
+            }
             const notesText = String(action.content ?? action.message ?? '').trim();
             const savedDocs = await storage.updateBotDocs(notesText, session.name || fromId);
             toolData = {
@@ -9690,13 +9918,976 @@ export class TelegramService {
             summaryText = savedDocs.customNotes
               ? `Updated Bot System Documentation notes (${savedDocs.customNotes.length} chars) in DATA_DIR (live at /docs & /doc).`
               : 'Cleared custom Bot System Documentation notes (live auto-synced docs remain at /docs & /doc).';
+          } else if (action.type === 'admin_manage_ai_instructions') {
+            if (!hasAdminPerm('settings_edit')) {
+              return finishAdminTool(false, { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) }, buildNonAdminRefusalMessage(queryText), { type: 'none' }, true);
+            }
+            const op = String(action.operation || 'list').trim().toLowerCase();
+            const liveSettings = await storage.getSettings().catch(() => settings);
+            const currentAI = liveSettings?.aiConfig || aiConfig;
+            const currentRules = Array.isArray(currentAI.instructions) ? [...currentAI.instructions] : [];
+
+            if (op === 'list') {
+              toolData = {
+                systemPrompt: currentAI.systemPrompt || '',
+                totalInstructions: currentRules.length,
+                instructions: currentRules.map((r) => ({
+                  id: r.id,
+                  title: r.title,
+                  content: r.content,
+                  enabled: r.enabled !== false
+                }))
+              };
+              summaryText = currentRules.length > 0
+                ? `AI Instructions (${currentRules.length}): ${currentRules.map((r) => `${r.title} [${r.enabled !== false ? 'ON' : 'OFF'}]`).join('; ')}`
+                : 'No custom AI Instruction rules configured yet.';
+            } else if (op === 'set_prompt') {
+              const nextPrompt = action.reset ? '' : String(action.content ?? action.message ?? '').trim().slice(0, 8000);
+              await storage.updateSettings({
+                aiConfig: { ...currentAI, systemPrompt: nextPrompt }
+              });
+              toolData = { updated: true, systemPromptLength: nextPrompt.length };
+              summaryText = nextPrompt
+                ? `Updated AI System Prompt (${nextPrompt.length} chars) in DATA_DIR.`
+                : 'Cleared global AI System Prompt.';
+            } else if (op === 'add') {
+              const body = String(action.content ?? action.message ?? '').trim();
+              if (!body) {
+                toolOk = false;
+                toolData = { added: false, error: 'Instruction content is required.' };
+                summaryText = 'Instruction content cannot be empty.';
+              } else {
+                const nextTitle = String(action.title || action.name || `Rule #${currentRules.length + 1}`).trim().slice(0, 80);
+                const nextRules = sanitizeInstructionList([
+                  ...currentRules,
+                  {
+                    id: action.instructionId || `inst_${Date.now().toString(36)}`,
+                    title: nextTitle,
+                    content: body,
+                    enabled: action.enabled !== undefined ? Boolean(action.enabled) : true
+                  }
+                ]);
+                await storage.updateSettings({
+                  aiConfig: { ...currentAI, instructions: nextRules }
+                });
+                const addedRule = nextRules[nextRules.length - 1];
+                toolData = { added: true, instruction: addedRule, totalInstructions: nextRules.length };
+                summaryText = `Added AI instruction "${addedRule.title}".`;
+              }
+            } else {
+              const q = String(action.instructionId || action.query || action.title || '').trim().toLowerCase();
+              const idx = currentRules.findIndex(
+                (r) => r.id.toLowerCase() === q || r.title.toLowerCase() === q || r.title.toLowerCase().includes(q)
+              );
+              if (idx < 0) {
+                toolOk = false;
+                toolData = {
+                  found: false,
+                  availableInstructions: currentRules.map((r) => ({ id: r.id, title: r.title, enabled: r.enabled !== false })),
+                  message: 'No matching AI instruction found. Retry with an exact instructionId or title from availableInstructions.'
+                };
+                summaryText = 'Could not find a matching AI instruction rule.';
+              } else if (op === 'delete' || op === 'remove') {
+                const removed = currentRules.splice(idx, 1)[0];
+                const nextRules = sanitizeInstructionList(currentRules);
+                await storage.updateSettings({ aiConfig: { ...currentAI, instructions: nextRules } });
+                toolData = { deleted: true, id: removed.id, title: removed.title, remaining: nextRules.length };
+                summaryText = `Deleted AI instruction "${removed.title}".`;
+              } else if (op === 'toggle') {
+                const targetRule = currentRules[idx];
+                const nextEnabled = action.enabled !== undefined ? Boolean(action.enabled) : targetRule.enabled === false;
+                currentRules[idx] = { ...targetRule, enabled: nextEnabled };
+                const nextRules = sanitizeInstructionList(currentRules);
+                await storage.updateSettings({ aiConfig: { ...currentAI, instructions: nextRules } });
+                toolData = { updated: true, id: targetRule.id, title: targetRule.title, enabled: nextEnabled };
+                summaryText = `AI instruction "${targetRule.title}" set to ${nextEnabled ? 'ON' : 'OFF'}.`;
+              } else {
+                const targetRule = currentRules[idx];
+                currentRules[idx] = {
+                  ...targetRule,
+                  ...(action.title ? { title: String(action.title).trim().slice(0, 80) } : {}),
+                  ...(action.content !== undefined && String(action.content).trim() ? { content: String(action.content).trim() } : {}),
+                  ...(action.enabled !== undefined ? { enabled: Boolean(action.enabled) } : {})
+                };
+                const nextRules = sanitizeInstructionList(currentRules);
+                await storage.updateSettings({ aiConfig: { ...currentAI, instructions: nextRules } });
+                toolData = { updated: true, instruction: nextRules[idx] };
+                summaryText = `Updated AI instruction "${nextRules[idx]?.title || targetRule.title}".`;
+              }
+            }
+          } else if (action.type === 'admin_manage_ai_providers') {
+            if (!hasAdminPerm('settings_edit')) {
+              return finishAdminTool(false, { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) }, buildNonAdminRefusalMessage(queryText), { type: 'none' }, true);
+            }
+            const op = String(action.operation || 'list').trim().toLowerCase();
+            const liveSettings = await storage.getSettings().catch(() => settings);
+            const currentAI = liveSettings?.aiConfig || aiConfig;
+            const currentProviders = Array.isArray(currentAI.providers) ? [...currentAI.providers] : [];
+
+            if (op === 'list') {
+              toolData = {
+                enabled: currentAI.enabled !== false,
+                idleTimeoutMinutes: currentAI.idleTimeoutMinutes ?? 3,
+                memoryRetentionDays: currentAI.memoryRetentionDays ?? 7,
+                sttEndpoint: currentAI.sttEndpoint || '',
+                sttApiKeyMasked: maskSecretKey(currentAI.sttApiKey),
+                sttModel: currentAI.sttModel || '',
+                providers: currentProviders.map((p, i) => ({
+                  index: i + 1,
+                  id: p.id,
+                  name: p.name,
+                  provider: p.provider,
+                  model: p.model,
+                  priority: p.priority ?? i + 1,
+                  enabled: p.enabled !== false,
+                  confirmed: Boolean(p.confirmed),
+                  apiKeyMasked: maskSecretKey(p.apiKey),
+                  isOnline: p.isOnline !== false,
+                  ...(p.lastError ? { lastError: p.lastError } : {})
+                }))
+              };
+              summaryText = currentProviders.length > 0
+                ? `AI Providers (${currentProviders.length}): ${currentProviders.map((p) => `${p.name} [${p.provider}/${p.model}, ${p.enabled !== false ? 'ON' : 'OFF'}, key ${maskSecretKey(p.apiKey)}]`).join('; ')}`
+                : 'No AI providers configured yet.';
+            } else if (op === 'set_config') {
+              const sKey = String(action.settingKey || '').trim();
+              let nextEnabled = currentAI.enabled !== false;
+              let nextIdle = currentAI.idleTimeoutMinutes ?? 3;
+              let nextMemDays = currentAI.memoryRetentionDays ?? 7;
+              let nextSttEndpoint = String(currentAI.sttEndpoint || '');
+              let nextSttKey = String(currentAI.sttApiKey || '');
+              let nextSttModel = String(currentAI.sttModel || '');
+
+              if (sKey === 'enabled' || (action.enabled !== undefined && !sKey)) {
+                nextEnabled = action.enabled !== undefined ? Boolean(action.enabled) : !nextEnabled;
+              }
+              if (sKey === 'idleTimeoutMinutes' || (sKey === '' && action.valueNumber !== undefined)) {
+                const rawMins = Number(action.valueNumber ?? action.valueString);
+                if (Number.isFinite(rawMins)) {
+                  nextIdle = Math.max(1, Math.min(120, Math.round(rawMins)));
+                }
+              }
+              if (sKey === 'memoryRetentionDays') {
+                const rawDays = Number(action.valueNumber ?? action.valueString);
+                if (Number.isFinite(rawDays)) {
+                  nextMemDays = Math.max(1, Math.min(3650, Math.round(rawDays)));
+                }
+              }
+              if (action.sttEndpoint !== undefined) {
+                const cand = String(action.sttEndpoint || '').trim();
+                if (cand && !isValidExternalAiBaseUrl(cand)) {
+                  toolOk = false;
+                  toolData = { error: 'Invalid STT endpoint URL' };
+                  summaryText = 'Invalid Voice STT endpoint URL. Must be a public https:// URL.';
+                } else {
+                  nextSttEndpoint = cand;
+                }
+              }
+              if (toolOk) {
+                if (action.reset) {
+                  nextSttKey = '';
+                } else if (action.sttApiKey && !String(action.sttApiKey).includes('••••')) {
+                  nextSttKey = String(action.sttApiKey).trim();
+                }
+                if (action.sttModel !== undefined) {
+                  nextSttModel = String(action.sttModel).trim().slice(0, 120);
+                }
+                await storage.updateSettings({
+                  aiConfig: {
+                    ...currentAI,
+                    enabled: nextEnabled,
+                    idleTimeoutMinutes: nextIdle,
+                    memoryRetentionDays: nextMemDays,
+                    ...(nextSttEndpoint ? { sttEndpoint: nextSttEndpoint } : {}),
+                    ...(nextSttKey ? { sttApiKey: nextSttKey } : {}),
+                    ...(nextSttModel ? { sttModel: nextSttModel } : {})
+                  }
+                });
+                toolData = {
+                  updated: true,
+                  enabled: nextEnabled,
+                  idleTimeoutMinutes: nextIdle,
+                  memoryRetentionDays: nextMemDays,
+                  sttEndpoint: nextSttEndpoint,
+                  sttApiKeyMasked: maskSecretKey(nextSttKey),
+                  sttModel: nextSttModel
+                };
+                summaryText = `Updated AI configuration (Agent=${nextEnabled ? 'ON' : 'OFF'}, Idle=${nextIdle}m, Memory=${nextMemDays}d).`;
+              }
+            } else if (op === 'add') {
+              const rawKey = String(action.apiKey || '').trim();
+              if (!rawKey) {
+                toolOk = false;
+                toolData = { added: false, error: 'API key is required' };
+                summaryText = 'Please provide an API key to add a new AI provider.';
+              } else {
+                const pType = action.providerType || 'gemini';
+                const pName = String(action.name || `${pType.toUpperCase()} #${currentProviders.length + 1}`).trim().slice(0, 64);
+                const newId = action.providerId || `ai_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+                const sanitized = sanitizeProviderList(
+                  [
+                    ...currentProviders,
+                    {
+                      id: newId,
+                      name: pName,
+                      provider: pType,
+                      apiKey: rawKey,
+                      ...(action.model ? { model: action.model } : {}),
+                      ...(action.baseUrl ? { baseUrl: action.baseUrl } : {}),
+                      enabled: action.enabled !== undefined ? Boolean(action.enabled) : true,
+                      confirmed: true,
+                      priority: action.priority ?? currentProviders.length + 1
+                    }
+                  ],
+                  currentProviders
+                );
+                await storage.updateSettings({ aiConfig: { ...currentAI, providers: sanitized } });
+                const saved = sanitized.find((p) => p.id === newId) || sanitized[sanitized.length - 1];
+                toolData = {
+                  added: true,
+                  provider: {
+                    id: saved.id,
+                    name: saved.name,
+                    provider: saved.provider,
+                    model: saved.model,
+                    priority: saved.priority,
+                    enabled: saved.enabled,
+                    apiKeyMasked: maskSecretKey(saved.apiKey)
+                  }
+                };
+                summaryText = `Added AI provider "${saved.name}" (${saved.provider} / ${saved.model}, key ${maskSecretKey(saved.apiKey)}).`;
+              }
+            } else {
+              const q = String(action.providerId || action.query || action.name || action.providerType || '').trim().toLowerCase();
+              const idx = currentProviders.findIndex(
+                (p) =>
+                  p.id.toLowerCase() === q ||
+                  p.name.toLowerCase() === q ||
+                  p.provider.toLowerCase() === q ||
+                  p.name.toLowerCase().includes(q)
+              );
+              if (idx < 0) {
+                toolOk = false;
+                toolData = {
+                  found: false,
+                  availableProviders: currentProviders.map((p) => ({
+                    id: p.id,
+                    name: p.name,
+                    provider: p.provider,
+                    enabled: p.enabled !== false
+                  })),
+                  message: 'No matching AI provider found. Retry with an exact providerId or name from availableProviders.'
+                };
+                summaryText = 'Could not find a matching AI provider in configuration.';
+              } else if (op === 'delete' || op === 'remove') {
+                const removed = currentProviders.splice(idx, 1)[0];
+                const sanitized = sanitizeProviderList(currentProviders, currentProviders);
+                await storage.updateSettings({ aiConfig: { ...currentAI, providers: sanitized } });
+                toolData = { deleted: true, id: removed.id, name: removed.name, remaining: sanitized.length };
+                summaryText = `Deleted AI provider "${removed.name}".`;
+              } else if (op === 'reorder') {
+                const target = currentProviders[idx];
+                const targetIdx = Math.max(0, Math.min(currentProviders.length - 1, Math.round(Number(action.priority ?? 1)) - 1));
+                const reordered = [...currentProviders];
+                const [moved] = reordered.splice(idx, 1);
+                reordered.splice(targetIdx, 0, moved);
+                const sanitized = sanitizeProviderList(
+                  reordered.map((p, i) => ({ ...p, priority: i + 1 })),
+                  currentProviders
+                );
+                await storage.updateSettings({ aiConfig: { ...currentAI, providers: sanitized } });
+                toolData = { reordered: true, id: target.id, name: target.name, newPriority: targetIdx + 1 };
+                summaryText = `Moved "${target.name}" to priority #${targetIdx + 1}.`;
+              } else {
+                const target = currentProviders[idx];
+                const nextEnabled = op === 'toggle'
+                  ? (action.enabled !== undefined ? Boolean(action.enabled) : target.enabled === false)
+                  : (action.enabled !== undefined ? Boolean(action.enabled) : target.enabled !== false);
+                currentProviders[idx] = {
+                  ...target,
+                  ...(action.name ? { name: action.name } : {}),
+                  ...(action.providerType ? { provider: action.providerType } : {}),
+                  ...(action.apiKey && !String(action.apiKey).includes('••••') ? { apiKey: action.apiKey, confirmed: true } : {}),
+                  ...(action.model ? { model: action.model } : {}),
+                  ...(action.baseUrl !== undefined ? { baseUrl: action.baseUrl } : {}),
+                  ...(action.priority !== undefined ? { priority: action.priority } : {}),
+                  enabled: nextEnabled
+                };
+                const sanitized = sanitizeProviderList(currentProviders, liveSettings?.aiConfig?.providers || []);
+                await storage.updateSettings({ aiConfig: { ...currentAI, providers: sanitized } });
+                const updatedProv = sanitized[idx];
+                toolData = {
+                  updated: true,
+                  provider: {
+                    id: updatedProv.id,
+                    name: updatedProv.name,
+                    provider: updatedProv.provider,
+                    model: updatedProv.model,
+                    enabled: updatedProv.enabled,
+                    apiKeyMasked: maskSecretKey(updatedProv.apiKey)
+                  }
+                };
+                summaryText = `Updated AI provider "${updatedProv.name}" (${updatedProv.enabled ? 'ON' : 'OFF'}, key ${maskSecretKey(updatedProv.apiKey)}).`;
+              }
+            }
+          } else if (action.type === 'admin_manage_force_sub') {
+            if (!hasAdminPerm('settings_edit')) {
+              return finishAdminTool(false, { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) }, buildNonAdminRefusalMessage(queryText), { type: 'none' }, true);
+            }
+            const op = String(action.operation || 'list').trim().toLowerCase();
+            const liveSettings = await storage.getSettings().catch(() => settings);
+            const channels = Array.isArray(liveSettings.requiredChannels) ? liveSettings.requiredChannels : [];
+
+            if (op === 'list') {
+              toolData = {
+                forceSubEnabled: Boolean(liveSettings.forceSubEnabled),
+                autoApproveJoinRequests: liveSettings.autoApproveJoinRequests !== false,
+                forceJoinMode: liveSettings.forceJoinMode || 'auto_join',
+                totalChannels: channels.length,
+                channels: channels.map((ch) => ({
+                  id: ch.id,
+                  chatId: ch.chatId,
+                  name: ch.name,
+                  username: ch.username,
+                  type: ch.type,
+                  enabled: ch.enabled !== false,
+                  autoApprove: this.resolveChannelAutoApprove(ch, liveSettings),
+                  inviteLink: ch.inviteLink
+                }))
+              };
+              summaryText = channels.length > 0
+                ? `Sub Force (${liveSettings.forceSubEnabled ? 'ON' : 'OFF'}, ${channels.length} channels): ${channels.map((c) => `${c.name} [${c.enabled !== false ? 'ON' : 'OFF'}]`).join(', ')}`
+                : `Sub Force (${liveSettings.forceSubEnabled ? 'ON' : 'OFF'}): no channels configured.`;
+            } else if (op === 'set_config') {
+              const sKey = String(action.settingKey || 'forceSubEnabled').trim();
+              if (sKey === 'autoApproveJoinRequests') {
+                const nextVal = action.enabled !== undefined ? Boolean(action.enabled) : !liveSettings.autoApproveJoinRequests;
+                await storage.updateSettings({ autoApproveJoinRequests: nextVal });
+                this.invalidateForceSubCache();
+                toolData = { settingKey: sKey, value: nextVal };
+                summaryText = `Global Auto-Approval set to ${nextVal ? 'ON' : 'OFF'}.`;
+              } else if (sKey === 'forceJoinMode') {
+                const nextMode = String(action.valueString || '').trim().toLowerCase() === 'request_only' ? 'request_only' : 'auto_join';
+                await storage.updateSettings({ forceJoinMode: nextMode });
+                this.invalidateForceSubCache();
+                toolData = { settingKey: sKey, value: nextMode };
+                summaryText = `Force Join Mode set to ${nextMode}.`;
+              } else {
+                const nextVal = action.enabled !== undefined ? Boolean(action.enabled) : !liveSettings.forceSubEnabled;
+                await storage.updateSettings({ forceSubEnabled: nextVal });
+                this.invalidateForceSubCache();
+                toolData = { settingKey: 'forceSubEnabled', value: nextVal };
+                summaryText = `Force Sub set to ${nextVal ? 'ON' : 'OFF'}.`;
+              }
+            } else if (op === 'add') {
+              const rawTarget = String(action.channelId || action.chatId || action.query || '').trim();
+              if (!rawTarget) {
+                toolOk = false;
+                toolData = { added: false, error: 'Channel ID or @username is required.' };
+                summaryText = 'Please provide a channel chat ID (-100...) or @username.';
+              } else {
+                const targetParam = /^-?\d+$/.test(rawTarget) ? Number(rawTarget) : (rawTarget.startsWith('@') ? rawTarget : `@${rawTarget}`);
+                const chatInfoRes = await this.callTelegramApi('getChat', { chat_id: targetParam }).catch(() => null);
+                const resolvedChat = chatInfoRes?.ok && chatInfoRes.result ? chatInfoRes.result : null;
+                const resolvedChatId = resolvedChat?.id ? String(resolvedChat.id) : rawTarget;
+                const resolvedName = String(action.name || resolvedChat?.title || resolvedChat?.username || rawTarget).trim();
+                const resolvedUsername = resolvedChat?.username ? `@${String(resolvedChat.username).replace(/^@/, '')}` : undefined;
+                const resolvedType = (resolvedChat?.type === 'group' || resolvedChat?.type === 'supergroup' || resolvedChat?.type === 'channel')
+                  ? resolvedChat.type
+                  : 'channel';
+                const resolvedInvite = action.inviteLink && isValidInlineButtonUrl(action.inviteLink)
+                  ? action.inviteLink.trim()
+                  : (resolvedUsername
+                      ? `https://t.me/${resolvedUsername.replace(/^@/, '')}`
+                      : (await this.generateOrRenewInviteLink(resolvedChatId, resolvedName).catch(() => '')) || '');
+
+                const savedChannel = await storage.registerDetectedChannel({
+                  chatId: resolvedChatId,
+                  name: resolvedName,
+                  ...(resolvedUsername ? { username: resolvedUsername } : {}),
+                  type: resolvedType,
+                  inviteLink: resolvedInvite,
+                  enabled: action.enabled !== undefined ? Boolean(action.enabled) : true,
+                  isAutoDetected: false
+                });
+                this.invalidateForceSubCache();
+                toolData = { added: true, channel: savedChannel };
+                summaryText = `Added Sub Force channel "${savedChannel.name}" (${savedChannel.chatId}).`;
+              }
+            } else {
+              const q = String(action.channelId || action.chatId || action.query || action.name || '').trim().toLowerCase();
+              const matchedCh = channels.find(
+                (c) =>
+                  c.id.toLowerCase() === q ||
+                  c.chatId.toLowerCase() === q ||
+                  c.name.toLowerCase() === q ||
+                  (c.username && c.username.replace(/^@+/, '').toLowerCase() === q.replace(/^@+/, '')) ||
+                  c.name.toLowerCase().includes(q)
+              );
+              if (!matchedCh) {
+                toolOk = false;
+                toolData = {
+                  found: false,
+                  availableChannels: channels.map((c) => ({
+                    id: c.id,
+                    chatId: c.chatId,
+                    name: c.name,
+                    username: c.username
+                  })),
+                  message: 'No matching Sub Force channel found. Retry using an exact channelId/chatId or name from availableChannels.'
+                };
+                summaryText = 'Could not find a matching Sub Force channel.';
+              } else if (op === 'remove' || op === 'delete') {
+                await storage.removeForceSubChannel(matchedCh.chatId);
+                this.invalidateForceSubCache();
+                toolData = { removed: true, chatId: matchedCh.chatId, name: matchedCh.name };
+                summaryText = `Removed Sub Force channel "${matchedCh.name}" (${matchedCh.chatId}).`;
+              } else if (op === 'toggle_auto_approve') {
+                const updatedCh = await storage.toggleForceSubChannelAutoApprove(matchedCh.chatId, action.enabled);
+                this.invalidateForceSubCache();
+                toolData = { updated: Boolean(updatedCh), channel: updatedCh };
+                summaryText = `Auto-Approval for "${matchedCh.name}" set to ${updatedCh?.autoApprove ? 'ON' : 'OFF'}.`;
+              } else {
+                const updatedCh = await storage.toggleForceSubChannel(matchedCh.chatId, action.enabled);
+                this.invalidateForceSubCache();
+                toolData = { updated: Boolean(updatedCh), channel: updatedCh };
+                summaryText = `Sub Force channel "${matchedCh.name}" set to ${updatedCh?.enabled !== false ? 'ON' : 'OFF'}.`;
+              }
+            }
+          } else if (action.type === 'admin_manage_emoji_mappings') {
+            if (!hasAdminPerm('settings_edit')) {
+              return finishAdminTool(false, { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) }, buildNonAdminRefusalMessage(queryText), { type: 'none' }, true);
+            }
+            const op = String(action.operation || 'list').trim().toLowerCase();
+            const liveSettings = await storage.getSettings().catch(() => settings);
+            const currentRules = mergeCustomEmojiRules(liveSettings.customEmojiRules, liveSettings.customEmojiMap);
+
+            if (op === 'list') {
+              toolData = {
+                total: currentRules.length,
+                rules: currentRules.map((r) => ({
+                  id: r.id,
+                  emoji: r.emoji,
+                  customEmojiId: r.customEmojiId,
+                  enabled: r.enabled !== false,
+                  label: r.label,
+                  slotKey: r.slotKey
+                }))
+              };
+              summaryText = currentRules.length > 0
+                ? `Emoji Mappings (${currentRules.length}): ${currentRules.slice(0, 15).map((r) => `${r.emoji} -> ${r.customEmojiId} [${r.enabled !== false ? 'ON' : 'OFF'}]`).join(', ')}`
+                : 'No custom Emoji Mapping rules configured yet.';
+            } else if (op === 'delete' || op === 'remove') {
+              const targetKey = String(action.emoji || action.customEmojiId || action.query || '').trim();
+              const normTarget = stripVariationSelector(targetKey);
+              const nextRules = currentRules.filter(
+                (r) =>
+                  r.id !== targetKey &&
+                  r.customEmojiId !== targetKey &&
+                  stripVariationSelector(r.emoji) !== normTarget &&
+                  String(r.slotKey || '').toLowerCase() !== targetKey.toLowerCase()
+              );
+              if (nextRules.length === currentRules.length) {
+                toolOk = false;
+                toolData = { deleted: false, message: 'No matching emoji mapping found.' };
+                summaryText = 'Could not find a matching Emoji Mapping rule to remove.';
+              } else {
+                const cleanRules = sanitizeCustomEmojiRules(nextRules);
+                const nextMap = buildCustomEmojiMapFromRules(cleanRules);
+                await storage.updateSettings({ customEmojiRules: cleanRules, customEmojiMap: nextMap });
+                toolData = { deleted: true, remaining: cleanRules.length };
+                summaryText = `Removed emoji mapping "${targetKey}" (${cleanRules.length} remaining).`;
+              }
+            } else if (op === 'toggle') {
+              const targetKey = String(action.emoji || action.customEmojiId || action.query || '').trim();
+              const normTarget = stripVariationSelector(targetKey);
+              const idx = currentRules.findIndex(
+                (r) =>
+                  r.id === targetKey ||
+                  r.customEmojiId === targetKey ||
+                  stripVariationSelector(r.emoji) === normTarget ||
+                  String(r.slotKey || '').toLowerCase() === targetKey.toLowerCase()
+              );
+              if (idx < 0) {
+                toolOk = false;
+                toolData = { updated: false, message: 'No matching emoji mapping found.' };
+                summaryText = 'Could not find a matching Emoji Mapping rule to toggle.';
+              } else {
+                const nextEnabled = action.enabled !== undefined ? Boolean(action.enabled) : currentRules[idx].enabled === false;
+                currentRules[idx] = { ...currentRules[idx], enabled: nextEnabled };
+                const cleanRules = sanitizeCustomEmojiRules(currentRules);
+                const nextMap = buildCustomEmojiMapFromRules(cleanRules);
+                await storage.updateSettings({ customEmojiRules: cleanRules, customEmojiMap: nextMap });
+                toolData = { updated: true, rule: currentRules[idx] };
+                summaryText = `Emoji mapping ${currentRules[idx].emoji} set to ${nextEnabled ? 'ON' : 'OFF'}.`;
+              }
+            } else {
+              const targetEmoji = String(action.emoji || action.query || '').trim();
+              const customId = String(action.customEmojiId || '').trim();
+              if (!targetEmoji || !isValidCustomEmojiId(customId)) {
+                toolOk = false;
+                toolData = { saved: false, error: 'Valid target emoji (or slot key) and 5-30 digit customEmojiId are required.' };
+                summaryText = 'Provide both target emoji (or slot key like "fire") and a valid numeric Telegram customEmojiId.';
+              } else {
+                const isSlotKey = /^[a-z0-9_]+$/i.test(targetEmoji);
+                const candidate = isSlotKey
+                  ? { slotKey: targetEmoji.toLowerCase(), customEmojiId: customId, label: action.title, enabled: action.enabled !== false }
+                  : { emoji: targetEmoji, customEmojiId: customId, label: action.title, enabled: action.enabled !== false };
+                if (!isSlotKey && !isValidTargetEmoji(targetEmoji)) {
+                  toolOk = false;
+                  toolData = { saved: false, error: 'Invalid target emoji.' };
+                  summaryText = 'Target emoji must be a valid standard emoji or slot key.';
+                } else {
+                  const cleanRules = sanitizeCustomEmojiRules([...currentRules, candidate]);
+                  const nextMap = buildCustomEmojiMapFromRules(cleanRules);
+                  await storage.updateSettings({ customEmojiRules: cleanRules, customEmojiMap: nextMap });
+                  toolData = { saved: true, total: cleanRules.length, emoji: targetEmoji, customEmojiId: customId };
+                  summaryText = `Saved Emoji Mapping ${targetEmoji} -> ${customId}.`;
+                }
+              }
+            }
+          } else if (action.type === 'admin_manage_user_record') {
+            const op = String(action.operation || 'inspect').trim().toLowerCase();
+            const lookupToken = String(
+              action.targetUserId ||
+                action.username ||
+                action.query ||
+                (message?.reply_to_message?.from?.id ? String(message.reply_to_message.from.id) : '')
+            ).trim();
+            if (!lookupToken) {
+              toolOk = false;
+              toolData = { found: false, message: 'No target user ID or @username provided.' };
+              summaryText = 'Please specify a Telegram user ID or @username.';
+            } else if (op === 'add' || op === 'update') {
+              const cleanUid = lookupToken.replace(/^@+/, '').trim();
+              const existingUser = await storage.findUserByIdOrUsername(lookupToken).catch(() => null);
+              const uid = existingUser?.id || (/^\d{4,20}$/.test(cleanUid) ? cleanUid : '');
+              if (!uid) {
+                toolOk = false;
+                toolData = { saved: false, error: 'Valid numeric Telegram user ID is required to create a new record.' };
+                summaryText = 'Please provide a valid numeric Telegram user ID to add a user record.';
+              } else {
+                const savedUser = await storage.upsertBotUserRecord({
+                  id: uid,
+                  username: action.username || (lookupToken.startsWith('@') ? lookupToken : existingUser?.username),
+                  firstName: action.name || existingUser?.firstName
+                });
+                toolData = { saved: true, user: savedUser };
+                summaryText = `Saved user record for ${savedUser.firstName || savedUser.username || savedUser.id} (${savedUser.id}).`;
+              }
+            } else if (op === 'delete' || op === 'remove') {
+              const delRes = await storage.deleteBotUserRecord(lookupToken);
+              toolOk = delRes.deleted;
+              toolData = delRes;
+              summaryText = delRes.deleted
+                ? `Deleted non-admin user record ${delRes.id || lookupToken} from DATA_DIR.`
+                : `No user record matched "${lookupToken}".`;
+            } else {
+              const foundUser = await storage.findUserByIdOrUsername(lookupToken).catch(() => null);
+              const cleanUid = lookupToken.replace(/^@+/, '').trim();
+              const uid = foundUser?.id ? String(foundUser.id) : (/^\d+$/.test(cleanUid) ? cleanUid : '');
+              if (!foundUser && !uid) {
+                toolOk = false;
+                toolData = { found: false };
+                summaryText = `User "${lookupToken}" not found in DATA_DIR.`;
+              } else {
+                const resolvedId = foundUser?.id || uid;
+                const manualWarns = isGroup
+                  ? await storage.getUserManualWarnings(chatId, resolvedId).catch(() => 0)
+                  : await storage.getUserManualWarnings(resolvedId).catch(() => 0);
+                const linkWarns = isGroup
+                  ? await storage.getUserLinkWarnings(chatId, resolvedId).catch(() => 0)
+                  : await storage.getUserLinkWarnings(resolvedId).catch(() => 0);
+                toolData = {
+                  found: Boolean(foundUser),
+                  id: resolvedId,
+                  username: foundUser?.username || '',
+                  firstName: foundUser?.firstName || '',
+                  lastName: foundUser?.lastName || '',
+                  isAdmin: Boolean(foundUser?.isAdmin),
+                  isBanned: Boolean(foundUser?.isBanned),
+                  isMuted: Boolean(foundUser?.isMuted),
+                  banReason: foundUser?.banReason,
+                  muteReason: foundUser?.muteReason,
+                  interactionCount: foundUser?.interactionCount || 0,
+                  manualWarnings: manualWarns,
+                  linkWarnings: linkWarns,
+                  firstSeenAt: foundUser?.firstSeenAt,
+                  lastActiveAt: foundUser?.lastActiveAt
+                };
+                summaryText = `User ${foundUser?.firstName || foundUser?.username || resolvedId} (${resolvedId}): Admin=${Boolean(foundUser?.isAdmin)}, Banned=${Boolean(foundUser?.isBanned)}, Muted=${Boolean(foundUser?.isMuted)}, Warnings=${manualWarns} manual / ${linkWarns} link.`;
+              }
+            }
+          } else if (action.type === 'admin_manage_warnings') {
+            const op = String(action.operation || 'get').trim().toLowerCase();
+            const lookupToken = String(
+              action.targetUserId ||
+                action.query ||
+                (message?.reply_to_message?.from?.id ? String(message.reply_to_message.from.id) : '')
+            ).trim();
+            const foundUser = lookupToken ? await storage.findUserByIdOrUsername(lookupToken).catch(() => null) : null;
+            const cleanToken = lookupToken.replace(/^@+/, '').trim();
+            const uid = foundUser?.id ? String(foundUser.id) : (/^\d+$/.test(cleanToken) ? cleanToken : '');
+            if (!uid) {
+              toolOk = false;
+              toolData = { ok: false, error: 'Target user not resolved' };
+              summaryText = 'Please specify a valid target user ID or @username.';
+            } else {
+              const scopeChatId = String(action.chatId || (isGroup ? chatId : uid)).trim();
+              const wType = action.warningType || 'manual';
+              const warnLimit = Math.max(1, Math.min(100, Number((await storage.getSettings().catch(() => settings)).groupWarningLimit) || 3));
+              if (op === 'add') {
+                if (await this.isAuthorizedAdmin(uid, foundUser?.username)) {
+                  toolOk = false;
+                  toolData = { error: 'Administrators cannot be warned.' };
+                  summaryText = `Skipped warning for ${uid}: administrators are protected.`;
+                } else {
+                  const newCount = wType === 'link'
+                    ? await storage.incrementUserLinkWarning(scopeChatId, uid)
+                    : await storage.incrementUserManualWarning(scopeChatId, uid);
+                  toolData = { uid, chatId: scopeChatId, warningType: wType, warnings: newCount, limit: warnLimit };
+                  summaryText = `Added ${wType} warning for user ${uid} (${newCount}/${warnLimit}).`;
+                }
+              } else if (op === 'remove' || op === 'decrement') {
+                const newCount = await storage.decrementUserManualWarning(scopeChatId, uid);
+                toolData = { uid, chatId: scopeChatId, warningType: 'manual', warnings: newCount, limit: warnLimit };
+                summaryText = `Decremented warning for user ${uid} (now ${newCount}/${warnLimit}).`;
+              } else if (op === 'reset' || op === 'clear') {
+                if (wType === 'link' || wType === 'all') await storage.resetUserLinkWarning(scopeChatId, uid);
+                if (wType === 'fraud' || wType === 'all') await storage.resetUserFraudWarning(scopeChatId, uid);
+                if (wType === 'manual' || wType === 'all') await storage.resetUserManualWarning(scopeChatId, uid);
+                toolData = { uid, chatId: scopeChatId, reset: wType, warnings: 0 };
+                summaryText = `Reset ${wType} warnings for user ${uid} to 0.`;
+              } else {
+                const [manualCount, linkCount, fraudCount] = await Promise.all([
+                  storage.getUserManualWarnings(scopeChatId, uid).catch(() => 0),
+                  storage.getUserLinkWarnings(scopeChatId, uid).catch(() => 0),
+                  storage.getUserFraudWarnings(scopeChatId, uid).catch(() => 0)
+                ]);
+                toolData = { uid, chatId: scopeChatId, manualWarnings: manualCount, linkWarnings: linkCount, fraudWarnings: fraudCount, limit: warnLimit };
+                summaryText = `User ${uid} warnings — Manual: ${manualCount}/${warnLimit}, Link: ${linkCount}, Fraud: ${fraudCount}.`;
+              }
+            }
+          } else if (action.type === 'admin_sync_group') {
+            const op = String(action.operation || 'sync').trim().toLowerCase();
+            const liveSettings = await storage.getSettings().catch(() => settings);
+            const fallbackGroup =
+              (liveSettings.allowedChats && liveSettings.allowedChats[0]?.id) ||
+              (liveSettings.requiredChannels && liveSettings.requiredChannels[0]?.chatId) ||
+              '';
+            const rawChat = String(action.chatId || (isGroup ? chatId : fallbackGroup)).trim();
+            if (!rawChat) {
+              toolOk = false;
+              toolData = { synced: false, error: 'No group or channel chat ID found.' };
+              summaryText = 'Please specify a target group/channel chat ID (-100...) or @username.';
+            } else {
+              const targetParam = /^-?\d+$/.test(rawChat) ? Number(rawChat) : (rawChat.startsWith('@') ? rawChat : `@${rawChat}`);
+              if (op === 'set_permissions' && action.permissions && Object.keys(action.permissions).length > 0) {
+                const permRes = await this.callTelegramApi('setChatPermissions', {
+                  chat_id: targetParam,
+                  permissions: action.permissions
+                });
+                toolOk = Boolean(permRes?.ok);
+                toolData = { updatedPermissions: toolOk, chatId: rawChat, permissions: action.permissions };
+                summaryText = toolOk
+                  ? `Updated group permissions for ${rawChat}.`
+                  : `Failed to update group permissions for ${rawChat}: ${permRes?.description || 'Telegram API rejected request'}`;
+              } else {
+                const [chatRes, countRes, adminsRes] = await Promise.all([
+                  this.callTelegramApi('getChat', { chat_id: targetParam }).catch(() => null),
+                  this.callTelegramApi('getChatMemberCount', { chat_id: targetParam }).catch(() => null),
+                  this.callTelegramApi('getChatAdministrators', { chat_id: targetParam }).catch(() => null)
+                ]);
+                if (!chatRes?.ok || !chatRes.result) {
+                  toolOk = false;
+                  toolData = { synced: false, chatId: rawChat, error: chatRes?.description || 'Unable to fetch chat info' };
+                  summaryText = `Could not sync chat ${rawChat}: ${chatRes?.description || 'bot may not be a member/admin'}.`;
+                } else {
+                  const info = chatRes.result;
+                  const resolvedId = String(info.id);
+                  const memberCount = countRes?.ok && typeof countRes.result === 'number' ? countRes.result : undefined;
+                  const adminsList = adminsRes?.ok && Array.isArray(adminsRes.result)
+                    ? adminsRes.result.map((m: any) => ({
+                        id: String(m?.user?.id || ''),
+                        name: [m?.user?.first_name, m?.user?.last_name].filter(Boolean).join(' ').trim() || m?.user?.username || 'Admin',
+                        username: m?.user?.username ? `@${m.user.username}` : '',
+                        status: m?.status || 'administrator'
+                      }))
+                    : [];
+                  const existingCh = (liveSettings.requiredChannels || []).find((c) => String(c.chatId) === resolvedId);
+                  if (existingCh) {
+                    await storage.registerDetectedChannel({
+                      chatId: resolvedId,
+                      name: info.title || existingCh.name,
+                      ...(info.username ? { username: `@${String(info.username).replace(/^@/, '')}` } : {}),
+                      type: info.type === 'group' || info.type === 'supergroup' || info.type === 'channel' ? info.type : existingCh.type,
+                      enabled: existingCh.enabled
+                    });
+                    this.invalidateForceSubCache();
+                  }
+                  toolData = {
+                    synced: true,
+                    chatId: resolvedId,
+                    title: info.title || info.username || resolvedId,
+                    type: info.type,
+                    username: info.username ? `@${info.username}` : '',
+                    memberCount,
+                    adminCount: adminsList.length,
+                    admins: adminsList.slice(0, 20)
+                  };
+                  summaryText = `Synced ${info.title || resolvedId} (${resolvedId}): ${memberCount ?? '?'} members, ${adminsList.length} admin(s).`;
+                }
+              }
+            }
+          } else if (action.type === 'admin_inspect_state') {
+            const section = action.section || 'all';
+            const liveSettings = await storage.getSettings().catch(() => settings);
+            const [botIdent, botDocsRec, lastErr, adminsList, fraudRules, itemsAll, totalUserCount] = await Promise.all([
+              this.getBotIdentity().catch(() => ({ username: '', title: 'Telegram File Bot' })),
+              storage.getBotDocs().catch(() => ({ customNotes: '', updatedAt: undefined, updatedBy: undefined })),
+              storage.getLastAIError().catch(() => null),
+              storage.getAdmins().catch(() => []),
+              storage.getFraudRules().catch(() => []),
+              storage.getItems().catch(() => currentItems),
+              storage.getTotalUserCount().catch(() => 0)
+            ]);
+
+            let clearedError = false;
+            if (action.clearError && lastErr) {
+              await storage.clearLastAIError().catch(() => {});
+              clearedError = true;
+            }
+
+            const includeSection = (name: string) => section === 'all' || section === name;
+            const liveAI = liveSettings.aiConfig || aiConfig;
+
+            toolData = {
+              botScopeId: consoleScopeBotId,
+              ...(includeSection('bot_info')
+                ? {
+                    botInfo: {
+                      scopeId: consoleScopeBotId,
+                      isClone: consoleScopeBotId !== 'main',
+                      username: botIdent.username ? `@${botIdent.username}` : '',
+                      title: botIdent.title,
+                      totalItems: itemsAll.length,
+                      activeItems: itemsAll.filter((i) => i.status !== 'disabled').length,
+                      totalUsers: totalUserCount,
+                      forceSubChannels: (liveSettings.requiredChannels || []).length,
+                      allowedChatsCount: (liveSettings.allowedChats || []).length
+                    }
+                  }
+                : {}),
+              ...(includeSection('settings')
+                ? {
+                    settings: {
+                      maintenanceMode: Boolean(liveSettings.maintenanceMode),
+                      forceSubEnabled: Boolean(liveSettings.forceSubEnabled),
+                      forceJoinMode: liveSettings.forceJoinMode || 'auto_join',
+                      autoApproveJoinRequests: liveSettings.autoApproveJoinRequests !== false,
+                      autoDeleteDeliveryEnabled: Boolean(liveSettings.autoDeleteDeliveryEnabled),
+                      deliveryTimeoutMinutes: liveSettings.deliveryTimeoutMinutes ?? 10,
+                      autoDeleteNoticeEnabled: Boolean(liveSettings.autoDeleteNoticeEnabled),
+                      welcomeMessageEnabled: Boolean(liveSettings.welcomeMessageEnabled),
+                      welcomeAutoDeleteEnabled: Boolean(liveSettings.welcomeAutoDeleteEnabled),
+                      welcomeAutoDeleteSeconds: liveSettings.welcomeAutoDeleteSeconds ?? 60,
+                      linkDeleteEnabled: Boolean(liveSettings.linkDeleteEnabled),
+                      antiForwardEnabled: Boolean(liveSettings.antiForwardEnabled),
+                      banEnabled: liveSettings.banEnabled !== false,
+                      muteEnabled: liveSettings.muteEnabled !== false,
+                      cleanServiceEnabled: Boolean(liveSettings.cleanServiceEnabled),
+                      guestLikesEnabled: Boolean(liveSettings.guestLikesEnabled),
+                      groupWarningLimit: liveSettings.groupWarningLimit ?? 3,
+                      groupWarningMode: liveSettings.groupWarningMode || 'ban',
+                      aiEnabled: liveAI.enabled !== false,
+                      aiIdleTimeoutMinutes: liveAI.idleTimeoutMinutes ?? 3,
+                      aiMemoryRetentionDays: liveAI.memoryRetentionDays ?? 7,
+                      aiProvidersCount: Array.isArray(liveAI.providers) ? liveAI.providers.length : 0,
+                      aiInstructionsCount: Array.isArray(liveAI.instructions) ? liveAI.instructions.length : 0,
+                      hasCustomSystemPrompt: Boolean(String(liveAI.systemPrompt || '').trim()),
+                      sttConfigured: Boolean(liveAI.sttEndpoint || liveAI.sttApiKey),
+                      sttModel: liveAI.sttModel || ''
+                    }
+                  }
+                : {}),
+              ...(includeSection('docs')
+                ? {
+                    docs: {
+                      customNotes: botDocsRec.customNotes || '',
+                      updatedAt: (botDocsRec as any).updatedAt,
+                      paths: ['/docs', '/doc']
+                    }
+                  }
+                : {}),
+              ...(includeSection('ai_error')
+                ? {
+                    lastAiError: lastErr
+                      ? {
+                          providerName: lastErr.providerName || lastErr.provider,
+                          model: lastErr.model,
+                          mode: lastErr.mode,
+                          httpStatus: lastErr.httpStatus,
+                          errorReason: lastErr.errorReason,
+                          attempts: lastErr.attempts,
+                          timestamp: lastErr.timestamp,
+                          userPreview: lastErr.userPreview,
+                          cleared: clearedError
+                        }
+                      : null
+                  }
+                : {}),
+              ...(includeSection('admins')
+                ? {
+                    admins: adminsList.map((a) => ({
+                      id: a.id,
+                      username: a.username ? `@${String(a.username).replace(/^@+/, '')}` : '',
+                      name: a.name || '',
+                      role: a.role,
+                      permissions: a.permissions
+                    }))
+                  }
+                : {}),
+              ...(includeSection('fraud_rules')
+                ? {
+                    fraudRules: fraudRules.map((r) => ({
+                      id: r.id,
+                      keyword: r.keyword,
+                      matchType: r.matchType,
+                      action: r.action,
+                      enabled: r.enabled !== false
+                    }))
+                  }
+                : {})
+            };
+
+            summaryText = `Inspected "${section}" state for bot "${consoleScopeBotId}" (${botIdent.username ? `@${botIdent.username}` : botIdent.title}): Maintenance=${Boolean(liveSettings.maintenanceMode)}, ForceSub=${Boolean(liveSettings.forceSubEnabled)}, Items=${itemsAll.length}, Users=${totalUserCount}, FraudRules=${fraudRules.length}, LastAIError=${lastErr ? (clearedError ? 'cleared' : lastErr.errorReason.slice(0, 80)) : 'none'}.`;
+          } else if (action.type === 'admin_inspect_console_logs') {
+            const op = String(action.operation || 'read').trim().toLowerCase();
+            if (op === 'clear') {
+              const clearedRes = clearLiveLogs(consoleScopeBotId);
+              toolData = {
+                cleared: true,
+                botId: consoleScopeBotId,
+                clearedCount: clearedRes.cleared,
+                latestSeq: clearedRes.latestSeq
+              };
+              summaryText = `Cleared ${clearedRes.cleared} live console log entry/entries for bot "${consoleScopeBotId}".`;
+            } else {
+              const level = action.level || 'all';
+              const limit = Math.max(1, Math.min(80, Number(action.limit) || 30));
+              const q = String(action.query || '').trim().toLowerCase();
+              const snap = getRecentLiveLogs({ botId: consoleScopeBotId, level, limit: q ? 200 : limit });
+              const filteredLogs = (q
+                ? snap.entries.filter((e) => `${e.source} ${e.message}`.toLowerCase().includes(q))
+                : snap.entries
+              ).slice(-limit);
+              toolData = {
+                botId: consoleScopeBotId,
+                level,
+                totalMatched: filteredLogs.length,
+                latestSeq: snap.latestSeq,
+                logs: filteredLogs.map((e) => ({
+                  seq: e.seq,
+                  timestamp: e.timestamp,
+                  level: e.level,
+                  source: e.source,
+                  message: e.message.slice(0, 500)
+                }))
+              };
+              summaryText =
+                filteredLogs.length > 0
+                  ? `Console Logs [${consoleScopeBotId}] (${filteredLogs.length} lines, level=${level}):\n` +
+                    filteredLogs
+                      .slice(-8)
+                      .map((e) => `[${e.level.toUpperCase()}] [${e.source}] ${e.message.slice(0, 160)}`)
+                      .join('\n')
+                  : `No ${level === 'all' ? '' : `${level} `}console logs currently buffered for bot "${consoleScopeBotId}".`;
+            }
+          } else if (action.type === 'admin_manage_fraud_rules') {
+            if (!hasAdminPerm('settings_edit')) {
+              return finishAdminTool(false, { error: 'NOT_ALLOWED', message: buildNonAdminRefusalMessage(queryText) }, buildNonAdminRefusalMessage(queryText), { type: 'none' }, true);
+            }
+            const op = String(action.operation || 'list').trim().toLowerCase();
+            const currentFraudRules = await storage.getFraudRules().catch(() => []);
+            if (op === 'list') {
+              toolData = {
+                total: currentFraudRules.length,
+                rules: currentFraudRules.map((r) => ({
+                  id: r.id,
+                  keyword: r.keyword,
+                  matchType: r.matchType,
+                  action: r.action,
+                  duration: r.duration,
+                  enabled: r.enabled !== false
+                }))
+              };
+              summaryText = currentFraudRules.length > 0
+                ? `Fraud Rules (${currentFraudRules.length}): ${currentFraudRules.map((r) => `"${r.keyword}" (${r.action}, ${r.enabled !== false ? 'ON' : 'OFF'})`).join('; ')}`
+                : 'No fraud/moderation keyword rules configured.';
+            } else if (op === 'add') {
+              const kw = String(action.query || action.name || action.content || '').trim();
+              if (!kw) {
+                toolOk = false;
+                toolData = { added: false, error: 'Keyword is required.' };
+                summaryText = 'Please provide a keyword for the fraud rule.';
+              } else {
+                const rawAct = String(action.valueString || 'warn').trim().toLowerCase();
+                const fraudAction: FraudKeywordRule['action'] =
+                  rawAct === 'ban' || rawAct === 'mute' || rawAct === 'delete' || rawAct === 'delete_and_warn' || rawAct === 'reply_only'
+                    ? rawAct
+                    : 'warn';
+                const newRule: FraudKeywordRule = {
+                  id: action.ruleId || `fraud_${Date.now().toString(36)}`,
+                  keyword: kw,
+                  matchType: 'contains',
+                  action: fraudAction,
+                  ...(action.duration ? { duration: action.duration } : {}),
+                  ...(action.message ? { customMessage: action.message } : {}),
+                  enabled: action.enabled !== undefined ? Boolean(action.enabled) : true,
+                  createdAt: new Date().toISOString()
+                };
+                await storage.saveFraudRule(newRule);
+                toolData = { added: true, rule: newRule };
+                summaryText = `Added fraud rule for "${newRule.keyword}" (action: ${newRule.action}).`;
+              }
+            } else {
+              const q = String(action.ruleId || action.query || action.name || '').trim().toLowerCase();
+              const matchedRule = currentFraudRules.find(
+                (r) => r.id.toLowerCase() === q || r.keyword.toLowerCase() === q || r.keyword.toLowerCase().includes(q)
+              );
+              if (!matchedRule) {
+                toolOk = false;
+                toolData = {
+                  found: false,
+                  availableRules: currentFraudRules.map((r) => ({ id: r.id, keyword: r.keyword, action: r.action })),
+                  message: 'No matching fraud rule found. Retry with exact ruleId or keyword from availableRules.'
+                };
+                summaryText = 'Could not find a matching fraud rule.';
+              } else if (op === 'delete' || op === 'remove') {
+                const deleted = await storage.deleteFraudRule(matchedRule.id);
+                toolOk = deleted;
+                toolData = { deleted, id: matchedRule.id, keyword: matchedRule.keyword };
+                summaryText = deleted ? `Deleted fraud rule "${matchedRule.keyword}".` : `Failed to delete fraud rule "${matchedRule.keyword}".`;
+              } else {
+                const nextEnabled = action.enabled !== undefined ? Boolean(action.enabled) : matchedRule.enabled === false;
+                const savedRule = await storage.saveFraudRule({ ...matchedRule, enabled: nextEnabled });
+                toolData = { updated: true, rule: savedRule };
+                summaryText = `Fraud rule "${savedRule.keyword}" set to ${savedRule.enabled ? 'ON' : 'OFF'}.`;
+              }
+            }
           }
 
-          if (action.type !== 'admin_stats' && action.type !== 'admin_list_files' && action.type !== 'admin_ban_info') {
+          if (
+            action.type !== 'admin_stats' &&
+            action.type !== 'admin_list_files' &&
+            action.type !== 'admin_ban_info' &&
+            !(action.type === 'admin_inspect_state' && !action.clearError) &&
+            !(action.type === 'admin_inspect_console_logs' && (action.operation || 'read') === 'read')
+          ) {
             storage.addAIMemoryEntry({
               category: 'admin_action',
               action: action.type,
-              summary: `Admin ${session.name} [${fromId}] ran "${action.type}" via /ai${action.query ? ` (${action.query})` : ''}${action.settingKey ? ` (${action.settingKey})` : ''}`,
+              summary: `Admin ${session.name} [${fromId}] ran "${action.type}" via /ai${action.operation ? ` (${action.operation})` : ''}${action.query ? ` (${action.query})` : ''}${action.settingKey ? ` (${action.settingKey})` : ''}`,
               actorId: fromId,
               actorName: session.name,
               actorUsername: session.username,
@@ -9707,22 +10898,30 @@ export class TelegramService {
             }).catch(() => {});
           }
 
-          return {
-            ok: true,
-            data: toolData,
-            actionEffect: { type: 'none' },
-            naturalSummary: summaryText
-          };
+          return finishAdminTool(toolOk, toolData, summaryText);
+          } catch (adminExecErr: any) {
+            const errSummary = redactAISecrets(adminExecErr?.message || String(adminExecErr) || 'Execution error', 300);
+            return finishAdminTool(false, { error: errSummary }, `Command "${action.type}" failed: ${errSummary}`);
+          }
         }
 
-        return { ok: true, data: {}, actionEffect: { type: 'none' } };
+        return {
+          ok: false,
+          data: {
+            error: 'SOURCE_CODE_FORBIDDEN',
+            tool: rawToolName,
+            message: 'Only approved data & per-bot console tools are allowed; unknown or source-code actions are blocked.'
+          },
+          actionEffect: { type: 'none' },
+          naturalSummary: 'Action blocked: only approved data and console tools are permitted.'
+        };
       };
 
       if (message?.voice || message?.audio) {
         const downloaded = await this.downloadTelegramVoiceOrAudio(message);
         if (!downloaded || 'error' in downloaded) {
           const errMsg = (downloaded && 'error' in downloaded ? downloaded.error : '') || 'Could not read voice or audio message.';
-          await deliverFinalReply(`❌ ${this.escapeHtml(errMsg)}`);
+          await sendSingleErrorAndStopRun(`❌ ${this.escapeHtml(errMsg)}`);
           return;
         }
 
@@ -9777,6 +10976,7 @@ export class TelegramService {
           botDocsText: liveBotDocsText,
           deps: {
             executeTool: executeAITool,
+            onPhaseChange: setAIPhase,
             onProviderStatus: handleProviderStatusUpdate
           }
         });
@@ -9804,7 +11004,7 @@ export class TelegramService {
             const adminVoiceHint = session.isAdmin && recordedSttErr
               ? `\n\n🛠 <b>Admin Details:</b> <code>${this.escapeHtml(recordedSttErr.errorReason.slice(0, 260))}</code>\n<i>Send <code>/aierror</code> to inspect or clear.</i>`
               : '';
-            await deliverFinalReply(`❌ Sorry, I could not transcribe that voice/audio message. Please send text or try again.${adminVoiceHint}`);
+            await sendSingleErrorAndStopRun(`❌ Sorry, I could not transcribe that voice/audio message.${adminVoiceHint}`);
             return;
           }
           effectiveUserText = effectiveUserText
@@ -9863,6 +11063,7 @@ export class TelegramService {
             totalRetainedMemory: memoryContext.totalRetained,
             memoryRetentionDays: memoryContext.retentionDays,
             botDocsText: liveBotDocsText,
+            onPhaseChange: setAIPhase,
             onProviderStatus: handleProviderStatusUpdate
           }
         });
@@ -9940,9 +11141,18 @@ export class TelegramService {
             `<i>Use <code>/aierror</code> or Admin Panel → AI Management to inspect or clear.</i>`
           : '';
       const replyText = `${this.formatAITextToTelegramHtml(sanitizedRawReply || 'Done.')}${adminErrorDetailsSuffix}`;
+
+      if (result.ok === false) {
+        await sendSingleErrorAndStopRun(replyText);
+        return;
+      }
+
       const action = result.action;
 
       if (action.type === 'close_session' || isNaturalCloseAISessionIntent(effectiveUserText)) {
+        if (!result.toolExecuted) {
+          await setAIPhase('running_command');
+        }
         await setAIPhase('working');
         this.clearAISession(chatId, fromId);
         const closeMsg = sanitizedRawReply.trim()
@@ -9959,6 +11169,9 @@ export class TelegramService {
           return;
         }
 
+        if (!result.toolExecuted) {
+          await setAIPhase('running_command');
+        }
         await setAIPhase('working');
         const matched = this.findMatchingItemForAI(latestItems, action.itemId, action.query, effectiveUserText);
 
@@ -10028,6 +11241,9 @@ export class TelegramService {
           return;
         }
       } else if (action.type === 'setup_help') {
+        if (!result.toolExecuted) {
+          await setAIPhase('running_command');
+        }
         await setAIPhase('working');
         const verifiedAdmin = await this.isAuthorizedAdmin(fromId, message.from?.username);
         const isBotSetupMode = action.valueString === 'bot_setup' || (!action.itemId && !action.query);
@@ -10048,6 +11264,8 @@ export class TelegramService {
             return;
           }
           if (!isGroup) {
+            await setAIPhase('writing');
+            await phaseQueue.catch(() => {});
             const msgToEdit = statusMessageId ?? undefined;
             statusMessageId = null;
             await this.sendSetupVideoMenu(chatId, matched, msgToEdit);
@@ -10081,6 +11299,9 @@ export class TelegramService {
         await deliverFinalReply(`${safeSetupText}${adminCommandsHint}`, { disable_web_page_preview: true });
         return;
       } else if (action.type === 'admin_start_add') {
+        if (!result.toolExecuted) {
+          await setAIPhase('running_command');
+        }
         await setAIPhase('working');
         const verifiedAdmin = await this.isAuthorizedAdmin(fromId, message.from?.username);
         const adminRec = verifiedAdmin ? await storage.getAdmin(fromId).catch(() => undefined) : undefined;
@@ -10216,8 +11437,26 @@ export class TelegramService {
       }
 
       await deliverFinalReply(replyText, { disable_web_page_preview: true });
+    } catch (turnErr: any) {
+      const reason = redactAISecrets(turnErr?.message || String(turnErr) || 'AI request failed', 900);
+      const botIdent = await this.getBotIdentity().catch(() => ({ username: '', title: 'Telegram File Bot' }));
+      const botScopeId = this.getCurrentBotScopeKey();
+      const recordedErr = await storage.recordLastAIError({
+        botId: botScopeId,
+        botLabel: botIdent.username ? `@${botIdent.username}` : (botIdent.title || botScopeId),
+        provider: 'unknown',
+        providerName: 'AI Agent',
+        mode: message?.voice || message?.audio ? 'voice' : options?.viaSlashCommand ? '/ai' : 'chat',
+        errorReason: reason,
+        userPreview: String(userText || '').slice(0, 140)
+      }).catch(() => null);
+      const adminErrHint = session.isAdmin && recordedErr
+        ? `\n\n🛠 <b>Admin Details:</b> <code>${this.escapeHtml(recordedErr.errorReason.slice(0, 260))}</code>\n<i>Use <code>/aierror</code> or Admin Panel → AI Management to inspect or clear.</i>`
+        : '';
+      await sendSingleErrorAndStopRun(`❌ AI request failed.${adminErrHint}`);
     } finally {
       await cleanupStatusBubble();
+      activeAITurnKeys.delete(turnKey);
     }
   }
 

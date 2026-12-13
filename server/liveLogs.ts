@@ -230,3 +230,94 @@ export function clearLiveLogs(botId?: string): { cleared: number; latestSeq: num
 export function getLatestLiveLogSeq(): number {
   return nextSeq - 1;
 }
+
+function maskConsoleSecretValue(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '[REDACTED]';
+  if (s.includes('••••')) return s;
+  if (s.length <= 10) return '[REDACTED]';
+  return `${s.slice(0, 4)}••••${s.slice(-4)}`;
+}
+
+function sanitizeConsoleParams(value: unknown, depth: number = 0): unknown {
+  if (depth > 4) return '[Object]';
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    return redactLogSecrets(value, 240);
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, 20).map((item) => sanitizeConsoleParams(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v === undefined) continue;
+      if (/api_?key|stt_?api_?key|secret|token|password|auth/i.test(k)) {
+        out[k] = maskConsoleSecretValue(v);
+      } else {
+        out[k] = sanitizeConsoleParams(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return String(value);
+}
+
+export function emitAIConsoleExecLog(opts: {
+  botId?: string;
+  actorId?: string;
+  actorName?: string;
+  command: string;
+  params?: Record<string, unknown>;
+  ok: boolean;
+  result?: string;
+  durationMs?: number;
+  level?: LiveLogLevel;
+}): LiveLogEntry {
+  let activeStoreBotId: string | undefined;
+  try {
+    activeStoreBotId = storageContext.getStore()?.botId;
+  } catch {}
+  const botId = normalizeLogBotScope(opts.botId || activeStoreBotId);
+  const cleanCommand = String(opts.command || 'unknown_command').trim() || 'unknown_command';
+  const safeActor = redactLogSecrets(
+    String(opts.actorName || opts.actorId || 'Admin').trim().slice(0, 48),
+    48
+  );
+  const safeParams = sanitizeConsoleParams(opts.params || {}) as Record<string, unknown>;
+  const safeParamsStr = redactLogSecrets(JSON.stringify(safeParams), 900);
+  const safeResultStr = redactLogSecrets(
+    String(opts.result || (opts.ok ? 'Completed' : 'Failed')).replace(/\s+/g, ' ').trim(),
+    500
+  );
+  const durationPart =
+    typeof opts.durationMs === 'number' && Number.isFinite(opts.durationMs)
+      ? ` duration=${Math.max(0, Math.round(opts.durationMs))}ms`
+      : '';
+  const statusTag = opts.ok ? 'OK' : 'ERROR';
+  const body = `cmd="${cleanCommand}" status=${statusTag}${durationPart} actor="${safeActor}" args=${safeParamsStr} result=${JSON.stringify(safeResultStr)}`;
+  const cleanedMsg = redactLogSecrets(body, MAX_MESSAGE_LEN);
+
+  const seq = nextSeq++;
+  const entry: LiveLogEntry = {
+    seq,
+    id: `log_${seq}_${Date.now().toString(36)}`,
+    timestamp: new Date().toISOString(),
+    level: opts.level || (opts.ok ? 'info' : 'error'),
+    source: 'AI Console Exec',
+    botId,
+    message: cleanedMsg
+  };
+
+  logBuffer.push(entry);
+  if (logBuffer.length > MAX_LOG_ENTRIES) {
+    logBuffer.splice(0, logBuffer.length - MAX_LOG_ENTRIES);
+  }
+
+  logsBus.emit('entry', entry);
+  return entry;
+}
+

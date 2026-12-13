@@ -437,7 +437,7 @@ export const EmojiStore: React.FC<EmojiStoreProps> = ({ onBack }) => {
                         type="button"
                         onClick={() => setRuleSearch('')}
                         aria-label="Clear filter"
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+                        className="app-close-btn absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md border border-transparent text-zinc-400 hover:text-white cursor-pointer flex items-center justify-center"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -598,7 +598,7 @@ export const EmojiStore: React.FC<EmojiStoreProps> = ({ onBack }) => {
                             onClick={() => handleDeleteRule(rule)}
                             title="Delete mapping"
                             aria-label="Delete mapping"
-                            className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-400 hover:bg-zinc-800 cursor-pointer disabled:opacity-50"
+                            className="app-danger-icon-btn p-1.5 rounded-lg border border-transparent text-zinc-400 hover:text-rose-400 hover:bg-zinc-800 cursor-pointer disabled:opacity-50"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>

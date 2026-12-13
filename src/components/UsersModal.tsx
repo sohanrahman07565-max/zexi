@@ -303,7 +303,7 @@ export const UsersModal: React.FC<UsersModalProps> = ({
   const modalContent = (
     <div 
       onClick={onClose}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overscroll-contain select-none"
+      className="app-theme-shell fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px] overscroll-contain select-none"
     >
       <div 
         className="w-full max-w-lg md:max-w-3xl lg:max-w-4xl max-h-[90dvh] flex flex-col rounded-3xl glass-water-card border border-white/20 overflow-hidden relative select-text"
@@ -369,7 +369,8 @@ export const UsersModal: React.FC<UsersModalProps> = ({
             <button
               onClick={onClose}
               title="Close modal"
-              className="w-8 h-8 rounded-xl bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+              aria-label="Close modal"
+              className="app-close-btn w-8 h-8 rounded-xl border border-transparent bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -395,7 +396,8 @@ export const UsersModal: React.FC<UsersModalProps> = ({
             </div>
             <button
               onClick={() => setFeedback(null)}
-              className="text-zinc-400 hover:text-white transition-colors"
+              aria-label="Dismiss notification"
+              className="app-close-btn p-1 rounded-lg border border-transparent text-zinc-400 hover:text-white transition-colors cursor-pointer flex items-center justify-center shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -413,7 +415,8 @@ export const UsersModal: React.FC<UsersModalProps> = ({
               <button
                 type="button"
                 onClick={() => setIssuedCredentials(null)}
-                className="text-zinc-400 hover:text-white cursor-pointer"
+                aria-label="Dismiss credentials banner"
+                className="app-close-btn p-1 rounded-lg border border-transparent text-zinc-400 hover:text-white cursor-pointer flex items-center justify-center shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -585,7 +588,8 @@ export const UsersModal: React.FC<UsersModalProps> = ({
                 {searchQuery && (
                   <button
                     onClick={() => setSearchQuery('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-white/60 hover:text-white cursor-pointer"
+                    aria-label="Clear search"
+                    className="app-close-btn absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md border border-transparent text-white/60 hover:text-white cursor-pointer flex items-center justify-center"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>

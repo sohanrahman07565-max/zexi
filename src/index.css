@@ -651,22 +651,124 @@
   [class*="bg-black/"],
   [class*="bg-white/["],
   [class*="bg-white/"]
-):not(.fixed.inset-0):not(.btn-solid):not(.lg-toast-card):not([class*="bg-emerald-"]):not([class*="bg-rose-"]):not([class*="bg-red-"]):not([class*="bg-blue-"]):not([class*="bg-sky-"]):not([class*="bg-amber-"]):not([class*="bg-indigo-"]):not([class*="bg-violet-"]):not([class*="bg-purple-"]):not([class*="bg-pink-"]) {
+):not(.fixed.inset-0):not(.btn-solid):not(.lg-toast-card):not(.live-console-shell):not(.live-console-fab):not(.live-console-shell *):not([role="switch"]):not([class*="peer-checked:bg-"]):not([class^="bg-emerald-"]):not([class*=" bg-emerald-"]):not([class^="bg-rose-"]):not([class*=" bg-rose-"]):not([class^="bg-red-"]):not([class*=" bg-red-"]):not([class^="bg-blue-"]):not([class*=" bg-blue-"]):not([class^="bg-sky-"]):not([class*=" bg-sky-"]):not([class^="bg-amber-"]):not([class*=" bg-amber-"]):not([class^="bg-indigo-"]):not([class*=" bg-indigo-"]):not([class^="bg-violet-"]):not([class*=" bg-violet-"]):not([class^="bg-purple-"]):not([class*=" bg-purple-"]):not([class^="bg-pink-"]):not([class*=" bg-pink-"]):not([class^="bg-teal-"]):not([class*=" bg-teal-"]):not([class^="bg-cyan-"]):not([class*=" bg-cyan-"]) {
   background-color: var(--surface-sub);
 }
 
-/* Soft light surfaces for dark *-950/* or *-900/* alert containers */
-:root[data-theme="light"] .app-theme-shell :is([class*="bg-rose-9"], [class*="bg-red-9"]) {
+/* Soft light surfaces for dark *-950/* or *-900/* alert containers & chips */
+:root[data-theme="light"] .app-theme-shell :is([class^="bg-rose-9"], [class*=" bg-rose-9"], [class^="bg-red-9"], [class*=" bg-red-9"]) {
   background-color: #ffe4e6;
 }
-:root[data-theme="light"] .app-theme-shell [class*="bg-emerald-9"] {
+:root[data-theme="light"] .app-theme-shell :is([class^="bg-emerald-9"], [class*=" bg-emerald-9"], [class^="bg-teal-9"], [class*=" bg-teal-9"]) {
   background-color: #d1fae5;
 }
-:root[data-theme="light"] .app-theme-shell [class*="bg-amber-9"] {
+:root[data-theme="light"] .app-theme-shell :is([class^="bg-amber-9"], [class*=" bg-amber-9"]) {
   background-color: #fef3c7;
 }
-:root[data-theme="light"] .app-theme-shell :is([class*="bg-sky-9"], [class*="bg-indigo-9"], [class*="bg-purple-9"]) {
+:root[data-theme="light"] .app-theme-shell :is(
+  [class^="bg-sky-9"], [class*=" bg-sky-9"],
+  [class^="bg-blue-9"], [class*=" bg-blue-9"],
+  [class^="bg-cyan-9"], [class*=" bg-cyan-9"],
+  [class^="bg-indigo-9"], [class*=" bg-indigo-9"],
+  [class^="bg-purple-9"], [class*=" bg-purple-9"],
+  [class^="bg-violet-9"], [class*=" bg-violet-9"]
+) {
   background-color: #e0e7ff;
+}
+
+/* Light-mode hover neutralization & high-contrast close/remove icon buttons */
+:root[data-theme="light"] .app-theme-shell :is(
+  [class*="hover:bg-zinc-"],
+  [class*="hover:bg-slate-8"],
+  [class*="hover:bg-slate-9"],
+  [class*="hover:bg-white/"]
+):not(.btn-solid):not(.lg-toast-card):not(.lg-toast-card *):not(.live-console-shell *):hover {
+  background-color: rgba(15, 23, 42, 0.12);
+}
+
+:root[data-theme="light"] .app-theme-shell :is(
+  [class*="hover:text-white"],
+  [class*="hover:text-zinc-2"],
+  [class*="hover:text-zinc-3"]
+):not(.btn-solid):not(.lg-toast-card):not(.lg-toast-card *):not(.live-console-shell *):hover {
+  color: #0f172a;
+}
+
+:root[data-theme="light"] .app-theme-shell [class*="hover:bg-rose-"]:not(.btn-solid):hover {
+  background-color: #ffe4e6;
+}
+
+:root[data-theme="light"] .app-theme-shell [class*="hover:text-rose-"]:not(.btn-solid):hover {
+  color: #be123c;
+}
+
+:root[data-theme="light"] .app-close-btn:not([role="switch"]),
+:root[data-theme="light"] .app-theme-shell .app-close-btn:not([role="switch"]) {
+  background-color: #ffffff;
+  border-color: #d1d5db;
+  color: #000000;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+:root[data-theme="light"] .app-close-btn:not([role="switch"]) svg,
+:root[data-theme="light"] .app-theme-shell .app-close-btn:not([role="switch"]) svg {
+  color: #000000;
+  stroke: #000000;
+}
+
+:root[data-theme="light"] .app-close-btn:not([role="switch"]):hover,
+:root[data-theme="light"] .app-theme-shell .app-close-btn:not([role="switch"]):hover {
+  background-color: #f8fafc;
+  border-color: #9ca3af;
+  color: #000000;
+}
+
+:root[data-theme="light"] .app-close-btn:not([role="switch"]):hover svg,
+:root[data-theme="light"] .app-theme-shell .app-close-btn:not([role="switch"]):hover svg {
+  color: #000000;
+  stroke: #000000;
+}
+
+:root[data-theme="light"] .app-theme-shell .app-danger-icon-btn {
+  background-color: rgba(244, 63, 94, 0.1);
+  border-color: rgba(225, 29, 72, 0.24);
+  color: #be123c;
+}
+
+:root[data-theme="light"] .app-theme-shell .app-danger-icon-btn:hover {
+  background-color: rgba(244, 63, 94, 0.2);
+  border-color: rgba(190, 18, 60, 0.45);
+  color: #9f1239;
+}
+
+/* Light mode toggle switches: crisp Gray OFF track & vibrant Blue ON track with white thumb */
+:root[data-theme="light"] .app-theme-shell input.peer ~ [class*="peer-checked:bg-"],
+:root[data-theme="light"] .app-theme-shell [role="switch"] {
+  background-color: #94a3b8 !important;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.16) !important;
+}
+
+:root[data-theme="light"] .app-theme-shell input.peer:checked ~ [class*="peer-checked:bg-"],
+:root[data-theme="light"] .app-theme-shell [role="switch"][aria-checked="true"] {
+  background-color: #2563eb !important;
+  box-shadow: inset 0 0 0 1px rgba(29, 78, 216, 0.3) !important;
+}
+
+:root[data-theme="light"] .app-theme-shell input.peer ~ [class*="peer-checked:bg-"]::after {
+  background-color: #ffffff !important;
+  border-color: rgba(15, 23, 42, 0.16) !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28) !important;
+}
+
+:root[data-theme="light"] .app-theme-shell input.peer:checked ~ [class*="peer-checked:bg-"]::after {
+  background-color: #ffffff !important;
+  border-color: #ffffff !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28) !important;
+}
+
+:root[data-theme="light"] .app-theme-shell [role="switch"] > span {
+  background-color: #ffffff !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28) !important;
 }
 
 /* Strip dark *-950/* gradient washes inside cards in Light mode */
@@ -861,7 +963,7 @@
     [class~="from-purple-600"],
     [class~="from-pink-600"]
   )
-) * {
+) :not(.app-close-btn):not(.app-close-btn *) {
   color: #ffffff;
 }
 

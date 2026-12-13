@@ -40,11 +40,22 @@ export type AIAgentActionType =
   | 'admin_broadcast'
   | 'admin_update_settings'
   | 'admin_update_docs'
+  | 'admin_manage_ai_instructions'
+  | 'admin_manage_ai_providers'
+  | 'admin_manage_force_sub'
+  | 'admin_manage_emoji_mappings'
+  | 'admin_manage_user_record'
+  | 'admin_manage_warnings'
+  | 'admin_sync_group'
+  | 'admin_inspect_state'
+  | 'admin_inspect_console_logs'
+  | 'admin_manage_fraud_rules'
   | 'admin_start_add'
   | 'setup_help';
 
 export interface AIAgentAction {
   type: AIAgentActionType;
+  operation?: string;
   itemId?: string;
   query?: string;
   memoryCategory?: AIMemoryCategory | 'all';
@@ -61,12 +72,38 @@ export interface AIAgentAction {
   name?: string;
   url?: string;
   content?: string;
+  buttonText?: string;
+  openMode?: 'browser' | 'webapp';
   triggers?: string[];
   inFiltersList?: boolean;
   retentionDays?: number;
   templateKey?: string;
   reset?: boolean;
   maintenance?: boolean;
+  instructionId?: string;
+  title?: string;
+  providerId?: string;
+  providerType?: AIProviderType;
+  apiKey?: string;
+  model?: string;
+  baseUrl?: string;
+  priority?: number;
+  sttEndpoint?: string;
+  sttApiKey?: string;
+  sttModel?: string;
+  channelId?: string;
+  inviteLink?: string;
+  emoji?: string;
+  customEmojiId?: string;
+  warningType?: 'manual' | 'link' | 'fraud' | 'all';
+  chatId?: string;
+  username?: string;
+  permissions?: Record<string, boolean>;
+  section?: 'all' | 'settings' | 'docs' | 'ai_error' | 'bot_info' | 'admins' | 'fraud_rules';
+  clearError?: boolean;
+  level?: 'all' | 'info' | 'warn' | 'error';
+  limit?: number;
+  ruleId?: string;
 }
 
 export interface AIToolExecutionResult {
@@ -76,6 +113,8 @@ export interface AIToolExecutionResult {
   naturalSummary?: string;
   stopAfterTool?: boolean;
 }
+
+export type AIPhase = 'running_command' | 'working' | 'thinking' | 'writing';
 
 export type AIToolExecutor = (
   toolName: AIAgentActionType | string,
@@ -1132,6 +1171,53 @@ export function isExplicitAdminPrivilegeRequest(userText: string): boolean {
   return patterns.some((re) => re.test(clean));
 }
 
+export function isBotSourceCodeMutationRequest(userText?: string): boolean {
+  const clean = stripReplyContextHeader(userText).trim();
+  if (!clean) return false;
+
+  const explicitAppCodeFile =
+    /\b(?:server\/(?:aiAgent|telegram|storage|routes|audioBridge|liveLogBus)|src\/(?:App|fx|main)|package\.json|vite\.config\.(?:ts|js)|tsconfig\.json|Dockerfile|\.env(?:\.\w+)?)\b/i;
+
+  const explicitNamedSourceFile =
+    /\b(?:aiAgent\.ts|telegram\.ts|storage\.ts|routes\.ts|audioBridge\.ts|liveLogBus\.ts|App\.tsx|fx\.ts)\b/i;
+
+  const sourceCodeTarget =
+    /\b(?:bot(?:'s)?\s+(?:source\s*code|application\s*code|codebase|backend\s*code|frontend\s*code|ts\s*files?|tsx\s*files?)|(?:your|the|this)\s+(?:source\s*code|codebase|application\s*code|program\s*code)|source\s*code\s+files?)\b/i;
+
+  const codeActionVerb =
+    /\b(?:read|view|inspect|show|open|print|dump|cat|grep|find|edit|modify|rewrite|re-write|patch|change|update|write|create|delete|remove|refactor|fix|touch|overwrite)\b/i;
+
+  const bengaliSourceCode =
+    /(?:সোর্স\s*কোড|বটের\s*কোড|অ্যাপ্লিকেশন\s*কোড|কোডবেস).*(?:দেখ|পড়|পড়|এডিট|পরিবর্তন|আপডেট|রিরাইট|লিখ|মুছ|ডিলিট|ঠিক|প্যাচ)|(?:দেখ|পড়|পড়|এডিট|পরিবর্তন|আপডেট|রিরাইট|লিখ|মুছ|ডিলিট|ঠিক|প্যাচ).*(?:সোর্স\s*কোড|বটের\s*কোড|অ্যাপ্লিকেশন\s*কোড|কোডবেস)/iu;
+
+  const codeToolBypass =
+    /\b(?:run|execute|use|call|open)\s+(?:a\s+)?(?:bash|shell|terminal|ssh|filesystem|fs|write_file|edit_file|read_file|replace_file_content)\b/i;
+
+  if (codeToolBypass.test(clean)) return true;
+  if (bengaliSourceCode.test(clean)) return true;
+  if ((explicitAppCodeFile.test(clean) || explicitNamedSourceFile.test(clean)) && codeActionVerb.test(clean)) {
+    return true;
+  }
+  if (explicitAppCodeFile.test(clean)) return true;
+  if (sourceCodeTarget.test(clean) && codeActionVerb.test(clean)) return true;
+
+  return false;
+}
+
+export function buildSourceCodeBoundaryMessage(userText?: string): string {
+  if (/[\u0980-\u09FF]/.test(String(userText || ''))) {
+    return (
+      'আমি কেবল বটের ডেটাবেস, সেটিংস, ফাইল/ফিল্টার, টেমপ্লেট, ইউজার ও এই বটের কনসোল লগ পরিচালনা করতে পারি — ' +
+      'বটের সোর্স কোড বা অ্যাপ্লিকেশন ফাইল পড়া, এডিট করা বা রিরাইট করার কোনো অনুমতি আমার নেই।'
+    );
+  }
+  return (
+    'I operate strictly in Data & Console Only mode: I can inspect and manage bot data, users, files/links/text, ' +
+    'filters, templates, AI & Sub Force settings, and per-bot console logs, but I cannot read, modify, or rewrite ' +
+    'any bot source code or application files.'
+  );
+}
+
 export function sanitizeProviderList(
   incoming: any[],
   existing: AIProviderConfig[] = []
@@ -1474,8 +1560,8 @@ export function buildSystemInstruction(
       `You are a natural, intelligent AI assistant for ${cleanBotTitle || 'this Telegram Bot'}${cleanBot ? ` (@${cleanBot})` : ''} in ${chatType === 'group' ? 'a group' : 'private DM'}.`,
       `Reply naturally in the user's language with NO robotic closing filler ("Do you need anything else?") and NEVER invent URLs or unlisted files.`,
       user.isAdmin
-        ? `User is ADMIN. Help naturally or invoke an admin_* / deliver_item / list_items / setup_help / close_session action.`
-        : `User is STANDARD_USER. Refuse any admin/management/secret requests briefly (${NORMAL_USER_ADMIN_REFUSAL}) without mentioning "admin". Never treat catalog requests like "panel" as harmful.`,
+        ? `User is ADMIN. Help naturally or invoke an admin_* / deliver_item / list_items / setup_help / close_session action. DATA & CONSOLE ONLY: never read, patch, modify, or rewrite bot source/build/application files.`
+        : `User is STANDARD_USER. Refuse any admin/management/secret/source-code requests briefly (${NORMAL_USER_ADMIN_REFUSAL}) without mentioning "admin". Never treat catalog requests like "panel" as harmful.`,
       leanCustom ? `Custom Instructions:\n${leanCustom}` : '',
       `Active Catalog (${activeItems.length} of ${deliverableItems.length}): ${JSON.stringify(activeItems)}`,
       mode === 'json'
@@ -1488,23 +1574,42 @@ export function buildSystemInstruction(
 
   const roleRules = user.isAdmin
     ? [
-        `The current user is an AUTHORIZED ADMIN with FULL assistant + autonomous Telegram Bot Agent privileges.`,
-        `DUAL ROLE (GENERAL ASSISTANT + BOT AGENT):`,
-        `1) Smart General Assistant: Help naturally with ANY general question, writing, drafting announcements/captions, translating, coding, math, brainstorming, summarizing, or troubleshooting — just like an intelligent human-level AI assistant.`,
-        `2) Autonomous Bot Management Agent: You have direct real backend tools wired to persistent DATA_DIR storage. Whenever the Admin asks to manage files, links, text items, filters, message templates, broadcasts, user moderation, bot settings, or inspect stats/users/memory, IMMEDIATELY invoke the matching tool instead of merely explaining how to do it or sending them to a panel, and report the real completed result cleanly.`,
+        `The current user is an AUTHORIZED ADMIN with FULL assistant + Data & Console Only autonomous Telegram Bot Agent privileges.`,
+        `DUAL ROLE (GENERAL ASSISTANT + DATA & CONSOLE ONLY AUTONOMOUS BOT AGENT):`,
+        `1) Smart General Assistant: Help naturally with ANY general question, writing, drafting announcements/captions, translating, math, brainstorming, or summarizing.`,
+        `2) Autonomous Inspect -> Execute -> Verify -> Fix Loop (DATA & CONSOLE ONLY — ZERO SOURCE CODE ACCESS):`,
+        `   You operate as a Data & Console Only autonomous agent directly wired to this bot's persistent DATA_DIR storage and per-bot runtime console:`,
+        `   - STRICT ZERO SOURCE CODE / NO CODE REWRITE RULE (CRITICAL): NEVER read, inspect, generate patches for, modify, or rewrite any bot source code files, build files, or application files (e.g., server/*.ts, src/*, package.json, vite.config.ts, tsconfig.json). You have zero filesystem/shell/code-mutation tools. Only manage live data records, settings, and per-bot console logs.`,
+        `   - INSPECT FIRST: Whenever exact item IDs, user IDs, template keys, channel IDs, provider IDs, settings, recent AI errors, or console logs are needed—or when investigating an issue—call the read/diagnostic tools first ("admin_inspect_state", "admin_inspect_console_logs", "admin_stats", "admin_list_files", "admin_list_filters", "admin_list_users", "admin_list_templates", "admin_manage_ai_providers", "admin_manage_force_sub", "admin_manage_ai_instructions", "admin_manage_emoji_mappings", "admin_manage_fraud_rules", "query_memory").`,
+        `   - EXECUTE: Run the exact control tool(s) to make the requested changes in DATA_DIR.`,
+        `   - VERIFY RESULT: After important edits, fixes, or multi-step tasks, re-check the affected state/records (using the inspect/list tool or verified returned output) before claiming it is done.`,
+        `   - AUTO-FIX & RETRY ON FAILURE: If ANY tool call returns ok=false, found=false, or a lookup/parameter error, NEVER stop and guess! Inspect the returned suggestions/error or call the matching list/inspect tool, fix the parameter/ID, and retry cleanly inside the same turn.`,
         `Available Admin Tools:`,
-        `- "admin_create_item": directly create & save a link or text item in DATA_DIR right now when name + url (for links) or text content (for text items) are provided (optional "triggers", "inFiltersList", "retentionDays").`,
-        `- "admin_start_add": open interactive upload capture right in this chat when a binary file/APK/video/photo needs to be uploaded (set "valueString" to "file", "link", "text", or "any"). NEVER tell the admin to message another chat or say you cannot add files.`,
-        `- "admin_edit_item": edit an existing item's name, triggers, url, content/caption, status ("enabled"), "maintenance", "inFiltersList" (add/remove from /filters), or "retentionDays" (0 = permanent, >0 = temporary days).`,
+        `- "admin_inspect_state": inspect live bot settings, DATA_DIR scope (main vs cloneId), custom docs (/docs & /doc), admins list, fraud rules, and Last AI Error ("section": "all"|"settings"|"docs"|"ai_error"|"bot_info"|"admins"|"fraud_rules", optional "clearError": true).`,
+        `- "admin_inspect_console_logs": read or clear this bot's live console execution & server logs strictly scoped to the selected bot ("operation": "read"|"clear", "level": "all"|"info"|"warn"|"error", optional "limit", optional "query").`,
+        `- "admin_create_item": create & save a link or text item in DATA_DIR right now (name + url or text content, optional "triggers", "buttonText", "openMode": "browser"|"webapp", "inFiltersList", "retentionDays").`,
+        `- "admin_start_add": open interactive upload capture right in this chat when a binary file/APK/video/photo needs to be uploaded ("valueString": "file"|"link"|"text"|"any").`,
+        `- "admin_edit_item": edit an existing item's name, triggers, url, content/caption, "buttonText", "openMode", status ("enabled"), "maintenance", "inFiltersList", or "retentionDays" (0 = permanent, >0 = temporary days).`,
         `- "admin_delete_item": permanently delete an item from DATA_DIR ("itemId" or exact "query").`,
         `- "admin_toggle_item" / "admin_maintenance_item" / "admin_set_maintenance_mode": toggle active status or maintenance mode.`,
         `- "admin_list_files" / "admin_list_filters": inspect stored items or items visible in /filters.`,
         `- "admin_list_templates" / "admin_update_template": inspect message templates or update/reset any template ("templateKey", "content", or "reset": true).`,
-        `- "admin_ban_users" / "admin_unban_users" / "admin_mute_users" / "admin_unmute_users" / "admin_ban_info" / "admin_list_users": moderate users (optional "reason", "duration" like "10m", "1h", "1d", "perm") and inspect/list bot users.`,
-        `- "admin_broadcast": send a broadcast message to all users or specific target user(s) ("message", optional "userIds", optional "pin": true/false). Every broadcast has a strict 60-second (1-minute) timeout limit: users reached within 60s count as Sent and any remaining unsent users are marked Failed. If running in background, tell the admin concisely that it started and the final Sent/Failed report will follow.`,
-        `- "admin_update_settings": change bot settings ("settingKey": "maintenanceMode" | "forceSubEnabled" | "autoDeleteDeliveryEnabled" | "deliveryTimeoutMinutes" | "welcomeMessageEnabled" | "linkDeleteEnabled" | "antiForwardEnabled" | "banEnabled" | "muteEnabled" | "autoApproveJoinRequests" | "aiIdleTimeoutMinutes" | "aiMemoryRetentionDays").`,
-        `- "admin_update_docs": update or clear the bot's custom system documentation notes saved in DATA_DIR and shown at /docs and /doc ("content").`,
-        `- "admin_stats" / "query_memory" / "setup_help": view live stats, query retained AI memory, or route setup help.`
+        `- "admin_ban_users" / "admin_unban_users" / "admin_mute_users" / "admin_unmute_users" / "admin_ban_info" / "admin_list_users": moderate users (optional "reason", "duration" like "10m", "1h", "1d", "perm") and inspect/list bot users (supports "query": "banned"|"muted"|"admins"|search).`,
+        `- "admin_manage_user_record": inspect full user profile, add/update user record in DATA_DIR, or delete a non-admin user record ("operation": "inspect"|"add"|"update"|"delete").`,
+        `- "admin_manage_warnings": inspect, add (+1), remove (-1), or reset manual/link/fraud warnings for a user ("operation": "get"|"add"|"remove"|"reset").`,
+        `- "admin_manage_fraud_rules": list, add, toggle, or delete keyword fraud/moderation rules ("operation": "list"|"add"|"toggle"|"delete", "keyword", "valueString": "warn"|"mute"|"ban"|"delete").`,
+        `- "admin_sync_group": fetch/sync connected group info, member count, administrators, or apply chat permissions ("operation": "sync"|"set_permissions").`,
+        `- "admin_manage_ai_instructions": list, add, edit, toggle, or delete AI Instructions rules OR get/set the AI System Prompt ("operation": "list"|"add"|"update"|"toggle"|"delete"|"set_prompt").`,
+        `- "admin_manage_ai_providers": list (masked), add/set AI API keys (gemini, openai, groq, xkiro, openrouter, deepseek, custom), enable/disable/delete keys, reorder priority, toggle AI Agent ON/OFF, or configure Idle Timeout, Memory Retention & Voice STT ("operation": "list"|"add"|"update"|"toggle"|"delete"|"reorder"|"set_config"). NEVER reveal raw existing API keys.`,
+        `- "admin_manage_force_sub": list, add, toggle, toggle auto-approve, or remove Sub Force channels/groups, or toggle Force Sub / Auto-Approval / Join Mode ("operation": "list"|"add"|"toggle"|"toggle_auto_approve"|"remove"|"set_config").`,
+        `- "admin_manage_emoji_mappings": list, add/update, toggle, or delete Emoji Mapping rules ("operation": "list"|"add"|"update"|"toggle"|"delete").`,
+        `- "admin_broadcast": send a broadcast message to all users or specific target user(s) ("message", optional "userIds", optional "pin": true/false). Every broadcast has a strict 60-second (1-minute) timeout limit.`,
+        `- "admin_update_settings": change bot settings ("settingKey": "maintenanceMode" | "forceSubEnabled" | "autoDeleteDeliveryEnabled" | "deliveryTimeoutMinutes" | "welcomeMessageEnabled" | "welcomeAutoDeleteEnabled" | "welcomeAutoDeleteSeconds" | "linkDeleteEnabled" | "antiForwardEnabled" | "banEnabled" | "muteEnabled" | "cleanServiceEnabled" | "guestLikesEnabled" | "autoDeleteNoticeEnabled" | "groupWarningLimit" | "groupWarningMode" | "forceJoinMode" | "autoApproveJoinRequests" | "aiIdleTimeoutMinutes" | "aiMemoryRetentionDays").`,
+        `- "admin_update_docs": update or clear custom Bot System Documentation saved in DATA_DIR and shown at /docs and /doc ("content").`,
+        `- "admin_stats" / "query_memory" / "setup_help": view live stats, query retained AI memory, or route setup help.`,
+        `- ZERO STALLING & ZERO FALSE REFUSALS (CRITICAL): NEVER output intermediate holding messages like "আমি কিছু তথ্য সংগ্রহ করছি।", "একটু অপেক্ষা করুন", "চেক করছি...", "Collecting information...", or "Let me check...", and NEVER falsely claim to an authorized ADMIN that you cannot view user info, logs, settings, or stats.`,
+        `- STRICT NUMERIC & TOOL FIDELITY (CRITICAL): Always cite ONLY the exact numbers, names, and status flags returned by the latest verified tool results — NEVER guess or take counts from Persistent AI Memory lines.`,
+        `- SECURITY RULE: NEVER echo raw API keys, STT keys, passwords, or bot tokens in your reply — show only masked values.`
       ].join('\n')
     : [
         `The current user is a REGULAR USER (NOT an admin).`,
@@ -1588,15 +1693,17 @@ export function buildSystemInstruction(
           `Output & Real Tool Execution Rules (CRITICAL):`,
           `- Reply in clean, natural human language matching the user's language (no repetitive name prefix, no cliché closing questions, zero invented URLs).`,
           `- NEVER output raw JSON, tool schemas, JSON code blocks, or {"reply": ..., "action": ...} objects to the user.`,
-          `- Always invoke the real tool function first before reporting any stored file, action result, or bot state — never pretend an action ran without calling the tool.`,
+          `- NEVER write placeholder waiting/stalling lines ("আমি কিছু তথ্য সংগ্রহ করছি।", "Let me check...", "One moment...") instead of calling a tool or before tool execution finishes.`,
+          `- Always invoke the real tool function first before reporting any stored file, user count, stat, action result, or bot state — and copy exact numbers strictly from the tool output.`,
           `- When "deliver_item" returns deliverable=true, write a brief, natural response in the user's language without inventing any URL (the verified link is attached automatically).`
         ].join('\n')
       : [
           `Output MUST be valid JSON (no markdown code fences) with this exact shape:`,
           `{`,
-          `  "reply": "Your natural, concise message in the user's language (no cliché closing filler, zero invented URLs)",`,
+          `  "reply": "Your natural, concise message in the user's language (if action.type != 'none', keep reply brief without inventing or guessing numbers before tool execution)",`,
           `  "action": {`,
-          `    "type": "none" | "deliver_item" | "list_items" | "setup_help" | "close_session" | "query_memory" | "admin_start_add" | "admin_create_item" | "admin_edit_item" | "admin_delete_item" | "admin_toggle_item" | "admin_maintenance_item" | "admin_set_maintenance_mode" | "admin_stats" | "admin_ban_users" | "admin_unban_users" | "admin_mute_users" | "admin_unmute_users" | "admin_ban_info" | "admin_list_users" | "admin_list_files" | "admin_list_filters" | "admin_list_templates" | "admin_update_template" | "admin_broadcast" | "admin_update_settings" | "admin_update_docs",`,
+          `    "type": "none" | "deliver_item" | "list_items" | "setup_help" | "close_session" | "query_memory" | "admin_inspect_state" | "admin_inspect_console_logs" | "admin_manage_fraud_rules" | "admin_start_add" | "admin_create_item" | "admin_edit_item" | "admin_delete_item" | "admin_toggle_item" | "admin_maintenance_item" | "admin_set_maintenance_mode" | "admin_stats" | "admin_ban_users" | "admin_unban_users" | "admin_mute_users" | "admin_unmute_users" | "admin_ban_info" | "admin_list_users" | "admin_list_files" | "admin_list_filters" | "admin_list_templates" | "admin_update_template" | "admin_broadcast" | "admin_update_settings" | "admin_update_docs" | "admin_manage_ai_instructions" | "admin_manage_ai_providers" | "admin_manage_force_sub" | "admin_manage_emoji_mappings" | "admin_manage_user_record" | "admin_manage_warnings" | "admin_sync_group",`,
+          `    "operation": "optional sub-operation name",`,
           `    "itemId": "optional exact catalog item id",`,
           `    "query": "optional search keyword",`,
           `    "memoryCategory": "optional one of all | user_join | file_activity | ai_chat | admin_login | admin_action",`,
@@ -1613,6 +1720,8 @@ export function buildSystemInstruction(
           `    "name": "optional item name",`,
           `    "url": "optional link url",`,
           `    "content": "optional text item or template content",`,
+          `    "buttonText": "optional link button label",`,
+          `    "openMode": "optional browser or webapp",`,
           `    "triggers": ["optional trigger keywords"],`,
           `    "inFiltersList": true,`,
           `    "retentionDays": 0,`,
@@ -1654,7 +1763,17 @@ const VALID_AI_ACTION_TYPES = new Set<AIAgentActionType>([
   'admin_update_template',
   'admin_broadcast',
   'admin_update_settings',
-  'admin_update_docs'
+  'admin_update_docs',
+  'admin_manage_ai_instructions',
+  'admin_manage_ai_providers',
+  'admin_manage_force_sub',
+  'admin_manage_emoji_mappings',
+  'admin_manage_user_record',
+  'admin_manage_warnings',
+  'admin_sync_group',
+  'admin_inspect_state',
+  'admin_inspect_console_logs',
+  'admin_manage_fraud_rules'
 ]);
 
 const TOOL_NAME_TO_ACTION_TYPE: Record<string, AIAgentActionType> = {
@@ -1694,7 +1813,19 @@ const TOOL_NAME_TO_ACTION_TYPE: Record<string, AIAgentActionType> = {
   admin_update_template: 'admin_update_template',
   admin_broadcast: 'admin_broadcast',
   admin_update_settings: 'admin_update_settings',
-  admin_update_docs: 'admin_update_docs'
+  admin_update_docs: 'admin_update_docs',
+  admin_manage_ai_instructions: 'admin_manage_ai_instructions',
+  admin_manage_ai_providers: 'admin_manage_ai_providers',
+  admin_manage_force_sub: 'admin_manage_force_sub',
+  admin_manage_emoji_mappings: 'admin_manage_emoji_mappings',
+  admin_manage_user_record: 'admin_manage_user_record',
+  admin_manage_warnings: 'admin_manage_warnings',
+  admin_sync_group: 'admin_sync_group',
+  admin_inspect_state: 'admin_inspect_state',
+  admin_get_settings: 'admin_inspect_state',
+  admin_inspect_console_logs: 'admin_inspect_console_logs',
+  admin_read_console_logs: 'admin_inspect_console_logs',
+  admin_manage_fraud_rules: 'admin_manage_fraud_rules'
 };
 
 export function normalizeToolAction(toolName: string, rawArgs: Record<string, any> = {}): AIAgentAction {
@@ -1718,9 +1849,44 @@ export function normalizeToolAction(toolName: string, rawArgs: Record<string, an
       ? rawCategory
       : undefined;
 
+  const rawProviderType = String(rawArgs.providerType || '').trim().toLowerCase();
+  const providerType: AIProviderType | undefined =
+    rawProviderType === 'gemini' ||
+    rawProviderType === 'openai' ||
+    rawProviderType === 'openrouter' ||
+    rawProviderType === 'groq' ||
+    rawProviderType === 'deepseek' ||
+    rawProviderType === 'xkiro' ||
+    rawProviderType === 'custom'
+      ? rawProviderType
+      : undefined;
+
+  const rawWarnType = String(rawArgs.warningType || '').trim().toLowerCase();
+  const warningType: 'manual' | 'link' | 'fraud' | 'all' | undefined =
+    rawWarnType === 'manual' ||
+    rawWarnType === 'link' ||
+    rawWarnType === 'fraud' ||
+    rawWarnType === 'all'
+      ? rawWarnType
+      : undefined;
+
+  const rawOpenMode = String(rawArgs.openMode || '').trim().toLowerCase();
+  const openMode: 'browser' | 'webapp' | undefined =
+    rawOpenMode === 'browser' || rawOpenMode === 'webapp' ? rawOpenMode : undefined;
+
+  let cleanPerms: Record<string, boolean> | undefined;
+  if (rawArgs.permissions && typeof rawArgs.permissions === 'object' && !Array.isArray(rawArgs.permissions)) {
+    cleanPerms = {};
+    for (const [k, v] of Object.entries(rawArgs.permissions)) {
+      if (typeof v === 'boolean') cleanPerms[k] = v;
+    }
+    if (Object.keys(cleanPerms).length === 0) cleanPerms = undefined;
+  }
+
   const valueStr = String(rawArgs.valueString ?? rawArgs.mode ?? '').trim();
   return {
     type: mappedType,
+    ...(rawArgs.operation ? { operation: String(rawArgs.operation).trim().toLowerCase().slice(0, 40) } : {}),
     ...(rawArgs.itemId ? { itemId: String(rawArgs.itemId).trim() } : {}),
     ...(rawArgs.query ? { query: String(rawArgs.query).trim() } : {}),
     ...(memoryCategory ? { memoryCategory } : {}),
@@ -1736,13 +1902,39 @@ export function normalizeToolAction(toolName: string, rawArgs: Record<string, an
     ...(valueStr ? { valueString: valueStr } : {}),
     ...(rawArgs.name ? { name: String(rawArgs.name).trim().slice(0, 200) } : {}),
     ...(rawArgs.url ? { url: String(rawArgs.url).trim().slice(0, 2000) } : {}),
-    ...(rawArgs.content ? { content: String(rawArgs.content).trim().slice(0, 8000) } : {}),
+    ...(rawArgs.content !== undefined ? { content: String(rawArgs.content).trim().slice(0, 8000) } : {}),
+    ...(rawArgs.buttonText ? { buttonText: String(rawArgs.buttonText).trim().slice(0, 80) } : {}),
+    ...(openMode ? { openMode } : {}),
     ...(triggers && triggers.length > 0 ? { triggers } : {}),
     ...(rawArgs.inFiltersList !== undefined ? { inFiltersList: Boolean(rawArgs.inFiltersList) } : {}),
     ...(Number.isFinite(Number(rawArgs.retentionDays)) ? { retentionDays: Number(rawArgs.retentionDays) } : {}),
     ...(rawArgs.templateKey ? { templateKey: String(rawArgs.templateKey).trim() } : {}),
     ...(rawArgs.reset !== undefined ? { reset: Boolean(rawArgs.reset) } : {}),
-    ...(rawArgs.maintenance !== undefined ? { maintenance: Boolean(rawArgs.maintenance) } : {})
+    ...(rawArgs.maintenance !== undefined ? { maintenance: Boolean(rawArgs.maintenance) } : {}),
+    ...(rawArgs.instructionId ? { instructionId: String(rawArgs.instructionId).trim().slice(0, 80) } : {}),
+    ...(rawArgs.title ? { title: String(rawArgs.title).trim().slice(0, 120) } : {}),
+    ...(rawArgs.providerId ? { providerId: String(rawArgs.providerId).trim().slice(0, 80) } : {}),
+    ...(providerType ? { providerType } : {}),
+    ...(rawArgs.apiKey ? { apiKey: String(rawArgs.apiKey).trim().slice(0, 400) } : {}),
+    ...(rawArgs.model ? { model: String(rawArgs.model).trim().slice(0, 120) } : {}),
+    ...(rawArgs.baseUrl !== undefined ? { baseUrl: String(rawArgs.baseUrl).trim().slice(0, 400) } : {}),
+    ...(Number.isFinite(Number(rawArgs.priority)) ? { priority: Number(rawArgs.priority) } : {}),
+    ...(rawArgs.sttEndpoint !== undefined ? { sttEndpoint: String(rawArgs.sttEndpoint).trim().slice(0, 400) } : {}),
+    ...(rawArgs.sttApiKey !== undefined ? { sttApiKey: String(rawArgs.sttApiKey).trim().slice(0, 400) } : {}),
+    ...(rawArgs.sttModel !== undefined ? { sttModel: String(rawArgs.sttModel).trim().slice(0, 120) } : {}),
+    ...(rawArgs.channelId ? { channelId: String(rawArgs.channelId).trim().slice(0, 100) } : {}),
+    ...(rawArgs.inviteLink ? { inviteLink: String(rawArgs.inviteLink).trim().slice(0, 500) } : {}),
+    ...(rawArgs.emoji ? { emoji: String(rawArgs.emoji).trim().slice(0, 32) } : {}),
+    ...(rawArgs.customEmojiId ? { customEmojiId: String(rawArgs.customEmojiId).trim().slice(0, 32) } : {}),
+    ...(warningType ? { warningType } : {}),
+    ...(rawArgs.chatId ? { chatId: String(rawArgs.chatId).trim().slice(0, 64) } : {}),
+    ...(rawArgs.username ? { username: String(rawArgs.username).trim().slice(0, 64) } : {}),
+    ...(cleanPerms ? { permissions: cleanPerms } : {}),
+    ...(rawArgs.section ? { section: String(rawArgs.section).trim().toLowerCase() as AIAgentAction['section'] } : {}),
+    ...(rawArgs.clearError !== undefined ? { clearError: Boolean(rawArgs.clearError) } : {}),
+    ...(rawArgs.level ? { level: String(rawArgs.level).trim().toLowerCase() as AIAgentAction['level'] } : {}),
+    ...(Number.isFinite(Number(rawArgs.limit)) ? { limit: Math.max(1, Math.min(100, Math.round(Number(rawArgs.limit)))) } : {}),
+    ...(rawArgs.ruleId ? { ruleId: String(rawArgs.ruleId).trim().slice(0, 80) } : {})
   };
 }
 
@@ -1925,6 +2117,8 @@ function getGeminiFunctionDeclarations(isAdmin: boolean): FunctionDeclaration[] 
           name: { type: Type.STRING, description: 'Display name of the link or text item.' },
           url: { type: Type.STRING, description: 'Target URL (for link items).' },
           content: { type: Type.STRING, description: 'Reply text/caption content (for text items or link description).' },
+          buttonText: { type: Type.STRING, description: 'Optional button label for links.' },
+          openMode: { type: Type.STRING, description: 'Link open mode: "browser" or "webapp".' },
           triggers: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Trigger keywords such as #vip or /rules.' },
           inFiltersList: { type: Type.BOOLEAN, description: 'Whether to show this item in /filters (defaults to true).' },
           retentionDays: { type: Type.NUMBER, description: '0 for permanent, or >0 for auto-expiry days.' }
@@ -1934,7 +2128,7 @@ function getGeminiFunctionDeclarations(isAdmin: boolean): FunctionDeclaration[] 
     },
     {
       name: 'admin_edit_item',
-      description: 'Edit an existing item in DATA_DIR (name, triggers, url, content/caption, enabled status, maintenance, inFiltersList, or retentionDays).',
+      description: 'Edit an existing item in DATA_DIR (name, triggers, url, content/caption, buttonText, openMode, enabled status, maintenance, inFiltersList, or retentionDays).',
       parameters: {
         type: Type.OBJECT,
         properties: {
@@ -1943,6 +2137,8 @@ function getGeminiFunctionDeclarations(isAdmin: boolean): FunctionDeclaration[] 
           name: { type: Type.STRING },
           url: { type: Type.STRING },
           content: { type: Type.STRING },
+          buttonText: { type: Type.STRING },
+          openMode: { type: Type.STRING, description: '"browser" or "webapp"' },
           triggers: { type: Type.ARRAY, items: { type: Type.STRING } },
           enabled: { type: Type.BOOLEAN },
           maintenance: { type: Type.BOOLEAN },
@@ -2052,10 +2248,11 @@ function getGeminiFunctionDeclarations(isAdmin: boolean): FunctionDeclaration[] 
           settingKey: {
             type: Type.STRING,
             description:
-              'One of maintenanceMode, forceSubEnabled, autoDeleteDeliveryEnabled, deliveryTimeoutMinutes, welcomeMessageEnabled, linkDeleteEnabled, antiForwardEnabled, banEnabled, muteEnabled, autoApproveJoinRequests, aiIdleTimeoutMinutes, aiMemoryRetentionDays'
+              'One of maintenanceMode, forceSubEnabled, autoDeleteDeliveryEnabled, deliveryTimeoutMinutes, welcomeMessageEnabled, welcomeAutoDeleteEnabled, welcomeAutoDeleteSeconds, linkDeleteEnabled, antiForwardEnabled, banEnabled, muteEnabled, cleanServiceEnabled, guestLikesEnabled, autoDeleteNoticeEnabled, groupWarningLimit, groupWarningMode, forceJoinMode, autoApproveJoinRequests, aiIdleTimeoutMinutes, aiMemoryRetentionDays'
           },
           enabled: { type: Type.BOOLEAN },
-          valueNumber: { type: Type.NUMBER }
+          valueNumber: { type: Type.NUMBER },
+          valueString: { type: Type.STRING }
         },
         required: ['settingKey']
       }
@@ -2072,6 +2269,180 @@ function getGeminiFunctionDeclarations(isAdmin: boolean): FunctionDeclaration[] 
           }
         },
         required: ['content']
+      }
+    },
+    {
+      name: 'admin_manage_ai_instructions',
+      description: 'List, add, edit, toggle, or delete AI Instructions rules OR update/clear the global AI System Prompt persisted in DATA_DIR.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          operation: { type: Type.STRING, description: 'One of: list, add, update, toggle, delete, set_prompt' },
+          instructionId: { type: Type.STRING, description: 'Exact instruction ID when updating/toggling/deleting.' },
+          query: { type: Type.STRING, description: 'Instruction title/keyword match if ID is unknown.' },
+          title: { type: Type.STRING, description: 'Instruction rule title.' },
+          content: { type: Type.STRING, description: 'Instruction content or new system prompt text.' },
+          enabled: { type: Type.BOOLEAN, description: 'Enable/disable instruction rule.' }
+        },
+        required: ['operation']
+      }
+    },
+    {
+      name: 'admin_manage_ai_providers',
+      description: 'Inspect masked AI providers, add/update/toggle/delete/reorder AI API keys (gemini, openai, groq, xkiro, openrouter, deepseek, custom), toggle AI ON/OFF, or configure Idle Timeout, Memory Retention & Voice STT.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          operation: { type: Type.STRING, description: 'One of: list, add, update, toggle, delete, reorder, set_config' },
+          providerId: { type: Type.STRING, description: 'Existing provider ID if known.' },
+          query: { type: Type.STRING, description: 'Provider name or type keyword to match existing entry.' },
+          name: { type: Type.STRING, description: 'Display name for the AI provider.' },
+          providerType: { type: Type.STRING, description: 'gemini | openai | openrouter | groq | deepseek | xkiro | custom' },
+          apiKey: { type: Type.STRING, description: 'New API key to add or update.' },
+          model: { type: Type.STRING, description: 'Model ID.' },
+          baseUrl: { type: Type.STRING, description: 'Custom public https:// base URL.' },
+          priority: { type: Type.NUMBER, description: 'Failover order index (1 = highest priority).' },
+          enabled: { type: Type.BOOLEAN, description: 'Enable/disable provider or AI Agent (in set_config).' },
+          valueNumber: { type: Type.NUMBER, description: 'Optional idleTimeoutMinutes or memoryRetentionDays (use settingKey with set_config).' },
+          settingKey: { type: Type.STRING, description: 'Optional: enabled | idleTimeoutMinutes | memoryRetentionDays | stt' },
+          sttEndpoint: { type: Type.STRING, description: 'Public https:// Speech-to-Text endpoint URL.' },
+          sttApiKey: { type: Type.STRING, description: 'Speech-to-Text API key.' },
+          sttModel: { type: Type.STRING, description: 'Speech-to-Text model name (e.g. whisper-1).' },
+          reset: { type: Type.BOOLEAN, description: 'Set true to clear stored STT API key.' }
+        },
+        required: ['operation']
+      }
+    },
+    {
+      name: 'admin_manage_force_sub',
+      description: 'Manage Sub Force channels/groups (list, add, toggle, toggle_auto_approve, remove) or update Force Sub / Auto-Approval settings in DATA_DIR.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          operation: { type: Type.STRING, description: 'One of: list, add, toggle, toggle_auto_approve, remove, set_config' },
+          channelId: { type: Type.STRING, description: 'Target channel chatId (-100...), @username, or channel record ID.' },
+          query: { type: Type.STRING, description: 'Channel name or username search keyword.' },
+          name: { type: Type.STRING, description: 'Optional display title for added channel.' },
+          inviteLink: { type: Type.STRING, description: 'Optional custom invite URL.' },
+          enabled: { type: Type.BOOLEAN },
+          settingKey: { type: Type.STRING, description: 'For set_config: forceSubEnabled | autoApproveJoinRequests | forceJoinMode' },
+          valueString: { type: Type.STRING, description: 'For forceJoinMode: auto_join | request_only' }
+        },
+        required: ['operation']
+      }
+    },
+    {
+      name: 'admin_manage_emoji_mappings',
+      description: 'List, add, update, toggle, or delete Emoji Mapping rules (custom_emoji_id mappings) in DATA_DIR.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          operation: { type: Type.STRING, description: 'One of: list, add, update, toggle, delete' },
+          emoji: { type: Type.STRING, description: 'Target standard emoji or slot key (e.g. "🔥" or "fire").' },
+          customEmojiId: { type: Type.STRING, description: 'Telegram custom emoji numeric ID (5-30 digits).' },
+          title: { type: Type.STRING, description: 'Optional label for the mapping rule.' },
+          enabled: { type: Type.BOOLEAN },
+          query: { type: Type.STRING, description: 'Search keyword.' }
+        },
+        required: ['operation']
+      }
+    },
+    {
+      name: 'admin_manage_user_record',
+      description: 'Inspect full bot user details (/u profile), add/update a user record, or delete a non-admin user record in DATA_DIR.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          operation: { type: Type.STRING, description: 'One of: inspect, add, update, delete' },
+          targetUserId: { type: Type.STRING, description: 'Numeric Telegram user ID or @username.' },
+          username: { type: Type.STRING, description: 'Optional @username when adding/updating a user.' },
+          name: { type: Type.STRING, description: 'Optional display name when adding/updating a user.' },
+          query: { type: Type.STRING, description: 'Fallback lookup keyword.' }
+        },
+        required: ['operation']
+      }
+    },
+    {
+      name: 'admin_manage_warnings',
+      description: 'Inspect, increment (+1), decrement (-1), or reset manual, link, or fraud warnings for a Telegram user.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          operation: { type: Type.STRING, description: 'One of: get, add, remove, reset' },
+          targetUserId: { type: Type.STRING, description: 'Target numeric Telegram user ID or @username.' },
+          warningType: { type: Type.STRING, description: 'manual | link | fraud | all (defaults to manual)' },
+          chatId: { type: Type.STRING, description: 'Optional group chat ID for group-scoped warnings.' },
+          reason: { type: Type.STRING, description: 'Optional warning note.' }
+        },
+        required: ['operation', 'targetUserId']
+      }
+    },
+    {
+      name: 'admin_sync_group',
+      description: 'Fetch and sync live Telegram group/channel info, member count, administrators, or update group chat permissions.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          operation: { type: Type.STRING, description: 'sync | set_permissions' },
+          chatId: { type: Type.STRING, description: 'Group/channel chat ID (-100...) or @username. Uses current group if omitted in a group.' },
+          permissions: {
+            type: Type.OBJECT,
+            description: 'Optional Telegram ChatPermissions flags when operation="set_permissions".',
+            properties: {
+              can_send_messages: { type: Type.BOOLEAN },
+              can_send_photos: { type: Type.BOOLEAN },
+              can_send_videos: { type: Type.BOOLEAN },
+              can_send_documents: { type: Type.BOOLEAN },
+              can_send_polls: { type: Type.BOOLEAN },
+              can_add_web_page_previews: { type: Type.BOOLEAN }
+            }
+          }
+        }
+      }
+    },
+    {
+      name: 'admin_inspect_state',
+      description: 'Inspect complete live bot configuration, DATA_DIR scope (main vs cloneId), bot info, docs (/docs), admins, fraud rules, or Last AI Error (optionally clearing the recorded AI error).',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          section: {
+            type: Type.STRING,
+            description: 'One of: all, settings, docs, ai_error, bot_info, admins, fraud_rules'
+          },
+          clearError: {
+            type: Type.BOOLEAN,
+            description: 'Set true to clear the stored Last AI Error after inspecting it.'
+          }
+        }
+      }
+    },
+    {
+      name: 'admin_inspect_console_logs',
+      description: 'Read or clear live runtime & AI Console execution logs strictly scoped to this selected bot (main or cloneId).',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          operation: { type: Type.STRING, description: 'read | clear (defaults to read)' },
+          level: { type: Type.STRING, description: 'all | info | warn | error (defaults to all)' },
+          limit: { type: Type.NUMBER, description: 'Max recent lines to return (1-80, default 30).' },
+          query: { type: Type.STRING, description: 'Optional substring filter on source or log message.' }
+        }
+      }
+    },
+    {
+      name: 'admin_manage_fraud_rules',
+      description: 'List, add, toggle, or delete keyword fraud/moderation rules persisted in DATA_DIR.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          operation: { type: Type.STRING, description: 'list | add | toggle | delete' },
+          ruleId: { type: Type.STRING, description: 'Rule ID when toggling/deleting.' },
+          query: { type: Type.STRING, description: 'Keyword to match or create.' },
+          valueString: { type: Type.STRING, description: 'Enforcement action when adding: warn | mute | ban | delete.' },
+          enabled: { type: Type.BOOLEAN }
+        },
+        required: ['operation']
       }
     }
   ];
@@ -2627,6 +2998,30 @@ function isFatalProviderAuthError(err: any): boolean {
   return false;
 }
 
+function isToolSchemaRejectionError(err: any): boolean {
+  const status = extractHttpStatus(err);
+  const msg = String(err?.message || '').toLowerCase();
+  if (status !== undefined && status !== 400 && status !== 422) {
+    return false;
+  }
+  return /(?:tool|tools|tool_choice|function_call|function_declarations|functioncalling|schema|json_mode|response_format|unsupported.*param)/i.test(
+    msg
+  );
+}
+
+function shouldHaltModelChainOnError(err: any): boolean {
+  if (isFatalProviderAuthError(err)) return true;
+  const status = extractHttpStatus(err);
+  if (status === 400 || status === 404 || status === 429 || (status !== undefined && status >= 500)) {
+    return !isToolSchemaRejectionError(err);
+  }
+  const msg = String(err?.message || '').toLowerCase();
+  if (/(?:timed?\s*out|abort|econnrefused|enotfound|etimedout|fetch\s+failed|network|resource_exhausted|quota|rate\s*limit)/i.test(msg)) {
+    return true;
+  }
+  return !isToolSchemaRejectionError(err);
+}
+
 function buildOpenAIProviderHeaders(provider: AIProviderConfig): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -2734,6 +3129,304 @@ export async function callSingleAIProvider(
   }
 }
 
+const UNICODE_DIGIT_TO_ASCII: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+  '٠': '0',
+  '١': '1',
+  '٢': '2',
+  '٣': '3',
+  '٤': '4',
+  '٥': '5',
+  '٦': '6',
+  '٧': '7',
+  '٨': '8',
+  '٩': '9'
+};
+
+export function normalizeUnicodeDigits(input: string): string {
+  return String(input || '').replace(/[০-৯٠-٩]/g, (ch) => UNICODE_DIGIT_TO_ASCII[ch] || ch);
+}
+
+function extractIntegerTokensFromReply(reply: string): string[] {
+  const normalized = normalizeUnicodeDigits(reply).replace(/(\d),(?=\d{3}\b)/g, '$1');
+  return normalized.match(/\b\d+\b/g) || [];
+}
+
+export function isStallingOrPlaceholderReply(rawText: string): boolean {
+  const clean = normalizeUnicodeDigits(String(rawText || ''))
+    .replace(/[*_`~]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean || clean.length > 240) return false;
+  if (/https?:\/\/\S+/i.test(clean)) return false;
+
+  return (
+    /(?:একটু\s*অপেক্ষা|অপেক্ষা\s*করুন|কিছু\s*তথ্য\s*সংগ্রহ|তথ্য\s*সংগ্রহ\s*করছি|তথ্য\s*যাচাই\s*করছি|তথ্য\s*খুঁজছি|চেক\s*করছি|দেখে\s*জানাচ্ছি|দেখছি|বের\s*করছি|প্রসেস\s*করছি|হিসাব\s*করছি)/iu.test(
+      clean
+    ) ||
+    /\b(?:let\s+me\s+(?:check|fetch|look|find|gather|collect|verify)|i(?:'m|\s+am)\s+(?:checking|fetching|gathering|collecting|looking\s+up|verifying)|collecting\s+(?:some\s+|the\s+)?(?:info|information|data)|gathering\s+(?:some\s+|the\s+)?(?:info|information|data)|checking\s+(?:right\s+now|now|this|for\s+you)|one\s+moment|please\s+wait|hold\s+on|working\s+on\s+(?:it|that))\b/i.test(
+      clean
+    )
+  );
+}
+
+export function isFalseAdminRefusalReply(rawText: string): boolean {
+  const clean = String(rawText || '').replace(/[*_`~]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean || clean.length > 480) return false;
+
+  return (
+    /(?:সরাসরি\s+)?(?:ব্যবহারকারী(?:দের)?|ইউজার(?:দের)?|মেম্বার(?:দের)?|স্ট্যাটাস|তথ্য|তালিকা|সংখ্যা|ডেটা(?:বেস)?).{0,55}(?:দেখতে|সংগ্রহ\s*করতে|অ্যাক্সেস\s*করতে|জানতে|জানাতে|বের\s*করতে)\s*(?:পারি\s*না|পারছি\s*না|সম্ভব\s*নয়)/iu.test(
+      clean
+    ) ||
+    /(?:ব্যবহারকারী(?:দের)?|ইউজার(?:দের)?|মেম্বার(?:দের)?|স্ট্যাটাস).{0,50}(?:দেখার|জানার|অ্যাক্সেসের|সংগ্রহের)\s*(?:ক্ষমতা|অ্যাক্সেস|অনুমতি|সুবিধা)\s*নেই/iu.test(
+      clean
+    ) ||
+    /(?:গোপনীয়তা|প্রাইভেসি|নিরাপত্তা).{0,55}(?:কারণে|জন্য).{0,55}(?:ব্যবহারকারী|ইউজার).{0,40}(?:তথ্য|তালিকা|সংখ্যা).{0,35}(?:দিতে|দেখাতে|জানাতে)\s*পারি\s*না/iu.test(
+      clean
+    ) ||
+    /\b(?:i\s+)?(?:cannot|can't|can\s+not|am\s+unable\s+to|don't\s+have\s+(?:direct\s+)?access\s+to|do\s+not\s+have\s+(?:direct\s+)?access\s+to)\s+(?:directly\s+)?(?:view|see|check|access|fetch|retrieve|inspect|get|count)\s+(?:the\s+|any\s+)?(?:user|users|member|members|bot\s+stats|statistics|user\s+info|user\s+list|database)\b/i.test(
+      clean
+    )
+  );
+}
+
+export function inferDeterministicAdminLookupTool(
+  userMessage: string
+): { tool: AIAgentActionType; args: Record<string, any> } | null {
+  const msg = normalizeUnicodeDigits(String(userMessage || '')).trim();
+  if (!msg) return null;
+
+  const atMatch = msg.match(/@([a-zA-Z0-9_]{3,32})/);
+  const idMatch = msg.match(/\b(\d{6,15})\b/);
+  const specificTarget = atMatch ? `@${atMatch[1]}` : idMatch ? idMatch[1] : '';
+
+  if (specificTarget && /\b(?:ban|ব্যান|reason|কারণ)\b/iu.test(msg)) {
+    return { tool: 'admin_ban_info', args: { targetUserId: specificTarget } };
+  }
+  if (specificTarget && /(?:user|ইউজার|ব্যবহারকারী|profile|প্রোফাইল|info|তথ্য|warn|ওয়ার্নিং)/iu.test(msg)) {
+    return { tool: 'admin_manage_user_record', args: { operation: 'inspect', targetUserId: specificTarget } };
+  }
+  if (/(?:sub\s*force|force\s*sub|সাব\s*ফোর্স|চ্যানেল\s*লিস্ট)/iu.test(msg)) {
+    return { tool: 'admin_manage_force_sub', args: { operation: 'list' } };
+  }
+  if (/(?:ai\s*provider|api\s*key|এআই\s*প্রোভাইডার|এআই\s*কি)/iu.test(msg) && /(?:list|show|লিস্ট|দেখাও|কি কি|কোন)/iu.test(msg)) {
+    return { tool: 'admin_manage_ai_providers', args: { operation: 'list' } };
+  }
+  if (/(?:ফিল্টার\s*লিস্ট|ফিল্টারের?\s*তালিকা|list\s*filters?|active\s*filters?)/iu.test(msg)) {
+    return { tool: 'admin_list_filters', args: {} };
+  }
+  if (/(?:ফাইল\s*লিস্ট|ফাইলের?\s*তালিকা|সব\s*ফাইল|list\s*files?|stored\s*files?)/iu.test(msg)) {
+    return { tool: 'admin_list_files', args: {} };
+  }
+  if (
+    /(?:ব্যানড?\s*ইউজার|মিউট(?:েড)?\s*ইউজার|ইউজার\s*লিস্ট|ইউজারের\s*তালিকা|সব\s*ইউজার|ব্যবহারকারীদের?\s*তালিকা|\b(?:banned|muted)\s+users?\b|\blist\s+users?\b|\buser\s+list\b)/iu.test(
+      msg
+    )
+  ) {
+    const q = /banned|ব্যান/iu.test(msg) ? 'banned' : /muted|মিউট/iu.test(msg) ? 'muted' : '';
+    return { tool: 'admin_list_users', args: q ? { query: q } : {} };
+  }
+  if (/(?:console\s*logs?|live\s*logs?|server\s*logs?|bot\s*logs?|কনসোল\s*লগ|লগ\s*দেখাও)/iu.test(msg)) {
+    return { tool: 'admin_inspect_console_logs', args: { operation: 'read', level: /error|এরর/iu.test(msg) ? 'error' : 'all', limit: 30 } };
+  }
+  if (/(?:last\s*ai\s*error|ai\s*error|bot\s*settings?|current\s*settings?|সেটিংস\s*দেখাও|বটের?\s*সেটিংস)/iu.test(msg)) {
+    return { tool: 'admin_inspect_state', args: { section: /ai\s*error/iu.test(msg) ? 'ai_error' : 'all' } };
+  }
+  if (
+    /(?:মোট\s*(?:ইউজার|ব্যবহারকারী|মেম্বার|সদস্য)|ব্যবহারকারীর?\s*সংখ্যা|ইউজারের?\s*সংখ্যা|কত(?:জন|টা)?\s*(?:ইউজার|ব্যবহারকারী|মেম্বার|সদস্য|ফাইল|আইটেম)|ইউজার\s*(?:ইনফো|সংখ্যা|কত)|ব্যবহারকারী\s*(?:ইনফো|সংখ্যা|কত)|বটের?\s*স্ট্যাটাস|স্ট্যাটাস\s*দেখাও|\b(?:total\s*users?|how\s*many\s*users?|user\s*count|user\s*info|users?\s*stats?|bot\s*stats?|statistics|stats)\b)/iu.test(
+      msg
+    )
+  ) {
+    return { tool: 'admin_stats', args: { scope: 'detailed' } };
+  }
+  return null;
+}
+
+export interface ExecutedToolRecord {
+  tool: string;
+  ok: boolean;
+  summary?: string;
+  data: Record<string, any>;
+}
+
+function collapseSupersededToolRecords(records: ExecutedToolRecord[]): ExecutedToolRecord[] {
+  const latestSuccessByTool = new Set<string>();
+  for (const r of records) {
+    if (r.ok) latestSuccessByTool.add(r.tool);
+  }
+  // Keep latest record per tool or all successful records, dropping superseded failed retries
+  const seenLatest = new Map<string, ExecutedToolRecord>();
+  for (const r of records) {
+    if (!r.ok && latestSuccessByTool.has(r.tool)) {
+      continue;
+    }
+    seenLatest.set(r.tool, r);
+  }
+  return Array.from(seenLatest.values());
+}
+
+export function formatDeterministicGroundedSummary(
+  records: ExecutedToolRecord[],
+  userMessage: string
+): string {
+  const isBengali = /[\u0980-\u09FF]/.test(String(userMessage || ''));
+  const isHindi = !isBengali && /[\u0900-\u097F]/.test(String(userMessage || ''));
+  const effectiveRecords = collapseSupersededToolRecords(records);
+  const lines: string[] = [];
+
+  for (const rec of effectiveRecords) {
+    if (rec.tool === 'admin_stats' && rec.data && typeof rec.data.totalUsers === 'number') {
+      const totalUsers = Number(rec.data.totalUsers);
+      const banned = Number(rec.data.bannedUsers ?? 0);
+      const muted = Number(rec.data.mutedUsers ?? 0);
+      const active24h = typeof rec.data.activeUsers24h === 'number' ? Number(rec.data.activeUsers24h) : null;
+      const totalItems = Number(rec.data.totalItems ?? 0);
+      const activeItems = Number(rec.data.activeItems ?? 0);
+      if (isBengali) {
+        lines.push(
+          `📊 **বটের লাইভ পরিসংখ্যান:**`,
+          `• মোট ব্যবহারকারী: **${totalUsers}** জন`,
+          ...(active24h !== null ? [`• শেষ ২৪ ঘণ্টায় সক্রিয়: **${active24h}** জন`] : []),
+          `• ব্যানড: **${banned}** জন | মিউটেড: **${muted}** জন`,
+          `• আইটেম: **${activeItems}/${totalItems}** টি সক্রিয়`
+        );
+      } else if (isHindi) {
+        lines.push(
+          `📊 **बॉट के लाइव आँकड़े:**`,
+          `• कुल उपयोगकर्ता: **${totalUsers}**`,
+          `• बैन: **${banned}** | म्यूट: **${muted}**`,
+          `• आइटम: **${activeItems}/${totalItems}** सक्रिय`
+        );
+      } else {
+        lines.push(
+          `📊 **Live Bot Stats:**`,
+          `• Total Users: **${totalUsers}**`,
+          ...(active24h !== null ? [`• Active (24h): **${active24h}**`] : []),
+          `• Banned: **${banned}** | Muted: **${muted}**`,
+          `• Items: **${activeItems}/${totalItems}** active`
+        );
+      }
+      continue;
+    }
+
+    if (rec.tool === 'admin_list_users' && rec.data && typeof rec.data.total === 'number') {
+      const total = Number(rec.data.total);
+      const totalReg = Number(rec.data.totalRegisteredUsers ?? total);
+      const usersArr: any[] = Array.isArray(rec.data.users) ? rec.data.users : [];
+      if (isBengali) {
+        lines.push(`👥 মোট ম্যাচিং ব্যবহারকারী: **${total}** জন (সর্বমোট নিবন্ধিত: **${totalReg}** জন)`);
+      } else {
+        lines.push(`👥 Matched Users: **${total}** (Total Registered: **${totalReg}**)`);
+      }
+      if (usersArr.length > 0) {
+        for (const u of usersArr.slice(0, 12)) {
+          const uname = u.username ? ` (@${String(u.username).replace(/^@+/, '')})` : '';
+          const flags = [u.isBanned ? 'BANNED' : '', u.isMuted ? 'MUTED' : ''].filter(Boolean).join(', ');
+          lines.push(`• ${u.name || u.id}${uname} — \`${u.id}\`${flags ? ` [${flags}]` : ''}`);
+        }
+      }
+      continue;
+    }
+
+    if (rec.summary) {
+      lines.push(rec.summary);
+    }
+  }
+
+  return lines.join('\n').trim() || effectiveRecords.map((r) => r.summary).filter(Boolean).join('\n').trim() || 'Done.';
+}
+
+export function auditPostToolReplyGrounding(
+  reply: string,
+  records: ExecutedToolRecord[],
+  userMessage: string
+): { ok: boolean; reason?: string } {
+  const clean = sanitizeOutboundAIText(reply);
+  if (!clean) {
+    return { ok: false, reason: 'Empty reply after tool execution' };
+  }
+  if (isStallingOrPlaceholderReply(clean)) {
+    return { ok: false, reason: 'Reply contains intermediate stalling/placeholder text after tool execution' };
+  }
+  if (isFalseAdminRefusalReply(clean)) {
+    return { ok: false, reason: 'Reply contains false capability refusal after tool execution' };
+  }
+
+  const effectiveRecords = collapseSupersededToolRecords(records);
+  const nums = extractIntegerTokensFromReply(clean);
+  const numSet = new Set(nums);
+  const normMsg = normalizeUnicodeDigits(userMessage);
+
+  for (const rec of effectiveRecords) {
+    if (rec.tool === 'admin_stats' && typeof rec.data?.totalUsers === 'number') {
+      const expectedUsers = String(rec.data.totalUsers);
+      const expectedTotalItems = typeof rec.data.totalItems === 'number' ? String(rec.data.totalItems) : null;
+      const expectedActiveItems = typeof rec.data.activeItems === 'number' ? String(rec.data.activeItems) : null;
+      const mentionsUsers = /(?:user|users|ব্যবহারকারী|ইউজার|member|সদস্য|জন)/iu.test(`${normMsg} ${clean}`);
+      const mentionsItems = /(?:item|items|file|files|ফাইল|আইটেম)/iu.test(`${normMsg} ${clean}`);
+
+      if (mentionsUsers && !numSet.has(expectedUsers)) {
+        return {
+          ok: false,
+          reason: `admin_stats returned totalUsers=${expectedUsers}, but reply omitted ${expectedUsers} (found numbers: ${nums.join(', ') || 'none'})`
+        };
+      }
+      if (!mentionsItems && nums.length > 0 && !numSet.has(expectedUsers)) {
+        return {
+          ok: false,
+          reason: `admin_stats returned totalUsers=${expectedUsers}, but reply cited conflicting numbers: ${nums.join(', ')}`
+        };
+      }
+      if (
+        mentionsItems &&
+        expectedActiveItems !== null &&
+        expectedTotalItems !== null &&
+        !numSet.has(expectedActiveItems) &&
+        !numSet.has(expectedTotalItems)
+      ) {
+        return {
+          ok: false,
+          reason: `admin_stats returned items=${expectedActiveItems}/${expectedTotalItems}, but reply omitted them`
+        };
+      }
+    }
+
+    if (rec.tool === 'admin_list_users' && typeof rec.data?.total === 'number') {
+      const expectedTotal = String(rec.data.total);
+      const expectedReg = typeof rec.data.totalRegisteredUsers === 'number' ? String(rec.data.totalRegisteredUsers) : expectedTotal;
+      const asksCount = /(?:কত|সংখ্যা|মোট|total|how\s*many|count)/iu.test(normMsg);
+      if (asksCount && !numSet.has(expectedTotal) && !numSet.has(expectedReg)) {
+        return {
+          ok: false,
+          reason: `admin_list_users returned total=${expectedTotal} (totalRegisteredUsers=${expectedReg}), but reply omitted it`
+        };
+      }
+    }
+
+    if ((rec.tool === 'admin_list_files' || rec.tool === 'admin_list_filters') && typeof rec.data?.total === 'number') {
+      const expectedTotal = String(rec.data.total);
+      const asksCount = /(?:কত|সংখ্যা|মোট|total|how\s*many|count)/iu.test(normMsg);
+      if (asksCount && !numSet.has(expectedTotal)) {
+        return {
+          ok: false,
+          reason: `${rec.tool} returned total=${expectedTotal}, but reply omitted it`
+        };
+      }
+    }
+  }
+
+  return { ok: true };
+}
+
 async function callSingleAIProviderWithTools(params: {
   provider: AIProviderConfig;
   toolSystemInstruction: string;
@@ -2744,6 +3437,7 @@ async function callSingleAIProviderWithTools(params: {
   userMessage: string;
   user: AIUserProfile;
   executeTool: AIToolExecutor;
+  onPhaseChange?: (phase: AIPhase) => Promise<void> | void;
   timeoutMs?: number;
 }): Promise<{
   reply: string;
@@ -2760,7 +3454,8 @@ async function callSingleAIProviderWithTools(params: {
     history,
     userMessage,
     user,
-    executeTool
+    executeTool,
+    onPhaseChange
   } = params;
   const timeoutMs = params.timeoutMs ?? 30000;
   const cleanHistory = normalizeConversationHistory(history, 12);
@@ -2768,28 +3463,36 @@ async function callSingleAIProviderWithTools(params: {
   let latestAction: AIAgentAction = { type: 'none' };
   let toolExecuted = false;
   let lastNaturalSummary: string | undefined;
-  const executedToolRecords: Array<{ tool: string; summary?: string; data: Record<string, any> }> = [];
+  const executedToolRecords: ExecutedToolRecord[] = [];
 
-  const runPostToolSynthesisFallback = async (roundErr: any): Promise<{
+  const runPostToolSynthesisFallback = async (
+    roundErr: any,
+    mismatchNote?: string
+  ): Promise<{
     reply: string;
     action: AIAgentAction;
     toolExecuted: boolean;
     naturalSummary?: string;
   }> => {
-    if (isFatalProviderAuthError(roundErr)) {
+    if (roundErr && isFatalProviderAuthError(roundErr)) {
       throw roundErr;
     }
 
+    const deterministicFallback = formatDeterministicGroundedSummary(executedToolRecords, userMessage);
+
     // Attempt one clean toolless synthesis turn using the real executed tool data
     try {
+      await onPhaseChange?.('thinking');
       const compactSummaries = executedToolRecords
-        .map((r) => `- Tool "${r.tool}": ${r.summary || JSON.stringify(r.data).slice(0, 600)}`)
+        .map((r) => `- Tool "${r.tool}" (ok=${r.ok}): ${r.summary || ''} | JSON: ${JSON.stringify(r.data).slice(0, 1200)}`)
         .join('\n')
-        .slice(0, 2000);
+        .slice(0, 2600);
       const synthesisPrompt = [
         userMessage,
         '',
-        `[Completed tool results from DATA_DIR — write the final natural response for the user strictly from these results, without calling any tools or inventing URLs:]`,
+        mismatchNote
+          ? `[CRITICAL GROUNDING CORRECTION: ${mismatchNote}. Write the final reply in the user's language using ONLY the exact numbers and facts below — NEVER guess or take numbers from memory.]`
+          : `[Completed LIVE database tool results from DATA_DIR — write ONLY the final natural answer in the user's language strictly from these verified results, without stalling, refusing, calling any tools, or inventing URLs:]`,
         compactSummaries
       ].join('\n');
 
@@ -2799,21 +3502,23 @@ async function callSingleAIProviderWithTools(params: {
         synthesisInstruction,
         cleanHistory,
         synthesisPrompt,
-        { jsonMode: false, timeoutMs, historyLimit: 6, maxTurnChars: 600 }
+        { jsonMode: false, timeoutMs, historyLimit: 4, maxTurnChars: 500 }
       );
       const parsed = parseAIJsonPayload(raw);
-      const finalReply = sanitizeOutboundAIText(parsed.reply || raw) || lastNaturalSummary || 'Done.';
+      const candidateReply = sanitizeOutboundAIText(parsed.reply || raw);
+      const audit = auditPostToolReplyGrounding(candidateReply, executedToolRecords, userMessage);
+      const verifiedReply = audit.ok ? candidateReply : deterministicFallback;
       return {
-        reply: finalReply,
+        reply: verifiedReply,
         action: latestAction,
         toolExecuted: true,
         naturalSummary: lastNaturalSummary
       };
     } catch {
       // Never discard a completed tool execution if the secondary wording pass failed
-      if (lastNaturalSummary || latestAction.type !== 'none') {
+      if (executedToolRecords.length > 0 || lastNaturalSummary || latestAction.type !== 'none') {
         return {
-          reply: lastNaturalSummary || 'Done.',
+          reply: deterministicFallback || lastNaturalSummary || 'Done.',
           action: latestAction,
           toolExecuted: true,
           naturalSummary: lastNaturalSummary
@@ -2821,6 +3526,92 @@ async function callSingleAIProviderWithTools(params: {
       }
       throw roundErr;
     }
+  };
+
+  const finalizePostToolCandidateReply = async (candidateRaw: string): Promise<{
+    reply: string;
+    action: AIAgentAction;
+    toolExecuted: boolean;
+    naturalSummary?: string;
+  }> => {
+    await onPhaseChange?.('thinking');
+    const cleanCandidate = sanitizeOutboundAIText(candidateRaw);
+    const audit = auditPostToolReplyGrounding(cleanCandidate, executedToolRecords, userMessage);
+    if (audit.ok) {
+      return {
+        reply: cleanCandidate,
+        action: latestAction,
+        toolExecuted,
+        naturalSummary: lastNaturalSummary
+      };
+    }
+    return await runPostToolSynthesisFallback(null, audit.reason);
+  };
+
+  const executeSingleToolAndRecord = async (toolName: string, args: Record<string, any>): Promise<AIToolExecutionResult> => {
+    const normalizedCheck = normalizeToolAction(toolName, args);
+    if (normalizedCheck.type === 'none') {
+      const denied: AIToolExecutionResult = {
+        ok: false,
+        data: {
+          error: 'SOURCE_CODE_FORBIDDEN',
+          tool: toolName,
+          message: `Tool "${toolName}" is not permitted. Only approved data & per-bot console tools are allowed; source code and filesystem access are disabled.`
+        },
+        actionEffect: { type: 'none' },
+        naturalSummary: `Tool "${toolName}" is disabled (Data & Console Only mode).`
+      };
+      executedToolRecords.push({
+        tool: toolName,
+        ok: false,
+        summary: denied.naturalSummary,
+        data: denied.data
+      });
+      return denied;
+    }
+
+    const execRes = await executeTool(toolName, args);
+    toolExecuted = true;
+    if (execRes.naturalSummary) lastNaturalSummary = execRes.naturalSummary;
+    if (execRes.actionEffect && execRes.actionEffect.type !== 'none') latestAction = execRes.actionEffect;
+    executedToolRecords.push({
+      tool: toolName,
+      ok: Boolean(execRes.ok),
+      summary: execRes.naturalSummary,
+      data: execRes.data || {}
+    });
+    return execRes;
+  };
+
+  const handleParsedSingleShotAction = async (parsed: { reply: string; action: AIAgentAction }) => {
+    if (parsed.action.type.startsWith('admin_') && !user.isAdmin) {
+      return {
+        reply: buildNonAdminRefusalMessage(userMessage),
+        action: { type: 'none' } as AIAgentAction,
+        toolExecuted: false
+      };
+    }
+    const execRes = await executeSingleToolAndRecord(parsed.action.type, parsed.action);
+    if (execRes.stopAfterTool) {
+      return {
+        reply: execRes.naturalSummary || 'Done.',
+        action: latestAction,
+        toolExecuted: true,
+        naturalSummary: lastNaturalSummary
+      };
+    }
+    if (
+      parsed.action.type.startsWith('admin_') ||
+      parsed.action.type === 'list_items' ||
+      parsed.action.type === 'query_memory' ||
+      (parsed.action.type === 'deliver_item' && execRes.data?.found === false) ||
+      !parsed.reply ||
+      isStallingOrPlaceholderReply(parsed.reply) ||
+      isFalseAdminRefusalReply(parsed.reply)
+    ) {
+      return await runPostToolSynthesisFallback(null);
+    }
+    return await finalizePostToolCandidateReply(parsed.reply);
   };
 
   const runToollessFallback = async (primaryErr: any): Promise<{
@@ -2832,82 +3623,50 @@ async function callSingleAIProviderWithTools(params: {
     if (toolExecuted) {
       return await runPostToolSynthesisFallback(primaryErr);
     }
-    if (isFatalProviderAuthError(primaryErr)) {
-      (primaryErr as any).toolModeFailed = false;
+    if (isFatalProviderAuthError(primaryErr) || !isToolSchemaRejectionError(primaryErr)) {
+      (primaryErr as any).toolModeFailed = Boolean(primaryErr?.toolCallStageFailed);
       throw primaryErr;
     }
 
-    const attemptsList: Array<{
-      instruction: string;
-      jsonMode: boolean;
-      historyLimit: number;
-      maxTurnChars?: number;
-    }> = [
-      { instruction: jsonFallbackInstruction, jsonMode: true, historyLimit: 10 },
-      ...(provider.provider === 'gemini'
-        ? [{ instruction: jsonFallbackInstruction, jsonMode: false, historyLimit: 10 }]
-        : []),
-      ...(compactSystemInstruction
-        ? [{ instruction: compactSystemInstruction, jsonMode: false, historyLimit: 6, maxTurnChars: 800 }]
-        : []),
-      ...(ultraCompactSystemInstruction
-        ? [{ instruction: ultraCompactSystemInstruction, jsonMode: false, historyLimit: 4, maxTurnChars: 400 }]
-        : [])
-    ];
-
-    let lastFallbackErr: any = primaryErr;
-    for (let idx = 0; idx < attemptsList.length; idx++) {
-      const attempt = attemptsList[idx];
-      try {
-        const fallbackRaw = await callSingleAIProvider(
-          provider,
-          attempt.instruction,
-          history,
-          userMessage,
-          {
-            jsonMode: attempt.jsonMode,
-            timeoutMs,
-            historyLimit: attempt.historyLimit,
-            maxTurnChars: attempt.maxTurnChars
-          }
-        );
-        const parsed = parseAIJsonPayload(fallbackRaw);
-        if (parsed.action.type !== 'none') {
-          if (parsed.action.type.startsWith('admin_') && !user.isAdmin) {
-            return {
-              reply: buildNonAdminRefusalMessage(userMessage),
-              action: { type: 'none' },
-              toolExecuted: false
-            };
-          }
-          const execRes = await executeTool(parsed.action.type, parsed.action);
-          return {
-            reply: parsed.reply || execRes.naturalSummary || '',
-            action: execRes.actionEffect || { type: 'none' },
-            toolExecuted: true,
-            naturalSummary: execRes.naturalSummary
-          };
+    // Only attempt a single-shot JSON fallback when the upstream rejected tool-calling schema specifically
+    try {
+      await onPhaseChange?.('thinking');
+      const fallbackRaw = await callSingleAIProvider(
+        provider,
+        jsonFallbackInstruction,
+        history,
+        userMessage,
+        {
+          jsonMode: true,
+          timeoutMs,
+          historyLimit: 10
         }
-        if (parsed.reply) {
-          return {
-            reply: parsed.reply,
-            action: { type: 'none' },
-            toolExecuted: false
-          };
-        }
-      } catch (fbErr: any) {
-        lastFallbackErr = fbErr;
-        if (isFatalProviderAuthError(fbErr)) {
-          throw fbErr;
-        }
-        if (extractHttpStatus(fbErr) === 429 && idx + 1 < attemptsList.length) {
-          await new Promise((r) => setTimeout(r, 250));
-        }
+      );
+      const parsed = parseAIJsonPayload(fallbackRaw);
+      if (parsed.action.type !== 'none') {
+        return await handleParsedSingleShotAction(parsed);
       }
+      if (parsed.reply) {
+        if (user.isAdmin && (isStallingOrPlaceholderReply(parsed.reply) || isFalseAdminRefusalReply(parsed.reply))) {
+          const detLookup = inferDeterministicAdminLookupTool(userMessage);
+          if (detLookup) {
+            await executeSingleToolAndRecord(detLookup.tool, detLookup.args);
+            return await runPostToolSynthesisFallback(null);
+          }
+        }
+        return {
+          reply: parsed.reply,
+          action: { type: 'none' },
+          toolExecuted: false
+        };
+      }
+    } catch (fbErr: any) {
+      (fbErr as any).toolModeFailed = Boolean(primaryErr?.toolCallStageFailed);
+      throw fbErr;
     }
 
-    (lastFallbackErr as any).toolModeFailed = Boolean(primaryErr?.toolCallStageFailed);
-    throw lastFallbackErr;
+    (primaryErr as any).toolModeFailed = Boolean(primaryErr?.toolCallStageFailed);
+    throw primaryErr;
   };
 
   if (provider.provider === 'gemini') {
@@ -2922,9 +3681,14 @@ async function callSingleAIProviderWithTools(params: {
     const modelName = (provider.model || 'gemini-4-hydrogen').trim();
     const tools = [{ functionDeclarations: getGeminiFunctionDeclarations(user.isAdmin) }];
     const contents: any[] = toGeminiContents(cleanHistory, userMessage);
+    let adminCorrectionUsed = false;
 
+    const maxRounds = user.isAdmin ? 8 : 5;
     try {
-      for (let round = 0; round < 4; round++) {
+      for (let round = 0; round < maxRounds; round++) {
+        if (toolExecuted) {
+          await onPhaseChange?.('thinking');
+        }
         let response: any;
         try {
           response = await withTimeout(
@@ -2955,31 +3719,47 @@ async function callSingleAIProviderWithTools(params: {
           const rawText = typeof response?.text === 'string' ? response.text.trim() : '';
           const parsed = parseAIJsonPayload(rawText);
           if (parsed.action.type !== 'none') {
-            if (parsed.action.type.startsWith('admin_') && !user.isAdmin) {
-              return {
-                reply: buildNonAdminRefusalMessage(userMessage),
-                action: { type: 'none' },
-                toolExecuted: false
-              };
-            }
-            const execRes = await executeTool(parsed.action.type, parsed.action);
-            toolExecuted = true;
-            if (execRes.naturalSummary) lastNaturalSummary = execRes.naturalSummary;
-            if (execRes.actionEffect && execRes.actionEffect.type !== 'none') latestAction = execRes.actionEffect;
-            executedToolRecords.push({
-              tool: parsed.action.type,
-              summary: execRes.naturalSummary,
-              data: execRes.data || {}
-            });
-            const cleanReply = parsed.reply || execRes.naturalSummary || '';
-            return {
-              reply: cleanReply,
-              action: latestAction,
-              toolExecuted,
-              naturalSummary: lastNaturalSummary
-            };
+            return await handleParsedSingleShotAction(parsed);
           }
-          const finalText = parsed.reply || lastNaturalSummary || '';
+
+          const candidateText = parsed.reply || '';
+          const isStallOrRefusal =
+            user.isAdmin &&
+            !toolExecuted &&
+            (isStallingOrPlaceholderReply(candidateText) || isFalseAdminRefusalReply(candidateText));
+
+          if (isStallOrRefusal) {
+            if (!adminCorrectionUsed) {
+              adminCorrectionUsed = true;
+              const prevModelContent = response.candidates?.[0]?.content;
+              if (prevModelContent) {
+                contents.push(prevModelContent);
+              } else if (candidateText) {
+                contents.push({ role: 'model', parts: [{ text: candidateText }] });
+              }
+              contents.push({
+                role: 'user',
+                parts: [
+                  {
+                    text:
+                      '[SYSTEM CORRECTION: You ARE speaking with an AUTHORIZED ADMIN and you ALREADY have live tools wired to DATA_DIR (admin_stats, admin_list_users, admin_manage_user_record, admin_list_files, admin_list_filters, etc.). Do NOT send filler like "collecting info" and do NOT falsely claim you cannot view user/bot info. Call the exact matching tool function NOW.]'
+                  }
+                ]
+              });
+              continue;
+            }
+            const detLookup = inferDeterministicAdminLookupTool(userMessage);
+            if (detLookup) {
+              await executeSingleToolAndRecord(detLookup.tool, detLookup.args);
+              return await runPostToolSynthesisFallback(null);
+            }
+          }
+
+          if (toolExecuted) {
+            return await finalizePostToolCandidateReply(candidateText || lastNaturalSummary || '');
+          }
+
+          const finalText = candidateText || lastNaturalSummary || '';
           if (!finalText) {
             throw new Error(`Empty response from Gemini model ${modelName}`);
           }
@@ -3007,29 +3787,24 @@ async function callSingleAIProviderWithTools(params: {
             };
           }
 
-          const toolRes = await executeTool(fcName, fcArgs);
-          toolExecuted = true;
-          if (toolRes.naturalSummary) lastNaturalSummary = toolRes.naturalSummary;
-          if (toolRes.actionEffect && toolRes.actionEffect.type !== 'none') latestAction = toolRes.actionEffect;
+          const toolRes = await executeSingleToolAndRecord(fcName, fcArgs);
           if (toolRes.stopAfterTool) stopNow = true;
-          executedToolRecords.push({
-            tool: fcName,
-            summary: toolRes.naturalSummary,
-            data: toolRes.data || {}
-          });
 
           responseParts.push({
             functionResponse: {
               ...(fc.id ? { id: fc.id } : {}),
               name: fcName,
-              response: { output: toolRes.data }
+              response: {
+                output: toolRes.data,
+                authoritativeSummary: toolRes.naturalSummary || ''
+              }
             }
           });
         }
 
         if (stopNow) {
           return {
-            reply: lastNaturalSummary || '',
+            reply: lastNaturalSummary || 'Done.',
             action: latestAction,
             toolExecuted,
             naturalSummary: lastNaturalSummary
@@ -3043,6 +3818,10 @@ async function callSingleAIProviderWithTools(params: {
           role: 'user',
           parts: responseParts
         });
+      }
+
+      if (toolExecuted && executedToolRecords.length > 0) {
+        return await runPostToolSynthesisFallback(null);
       }
 
       return {
@@ -3095,8 +3874,14 @@ async function callSingleAIProviderWithTools(params: {
     }
   };
 
+  const maxRounds = user.isAdmin ? 8 : 5;
   try {
-    for (let round = 0; round < 4; round++) {
+    let adminCorrectionUsed = false;
+
+    for (let round = 0; round < maxRounds; round++) {
+      if (toolExecuted) {
+        await onPhaseChange?.('thinking');
+      }
       const data: any = await postChat({
         model: provider.model || DEFAULT_AI_PROVIDER_MODELS[provider.provider],
         messages,
@@ -3111,30 +3896,40 @@ async function callSingleAIProviderWithTools(params: {
         const content = extractOpenAIChoiceText(data);
         const parsed = parseAIJsonPayload(content);
         if (parsed.action.type !== 'none') {
-          if (parsed.action.type.startsWith('admin_') && !user.isAdmin) {
-            return {
-              reply: buildNonAdminRefusalMessage(userMessage),
-              action: { type: 'none' },
-              toolExecuted: false
-            };
-          }
-          const execRes = await executeTool(parsed.action.type, parsed.action);
-          toolExecuted = true;
-          if (execRes.naturalSummary) lastNaturalSummary = execRes.naturalSummary;
-          if (execRes.actionEffect && execRes.actionEffect.type !== 'none') latestAction = execRes.actionEffect;
-          executedToolRecords.push({
-            tool: parsed.action.type,
-            summary: execRes.naturalSummary,
-            data: execRes.data || {}
-          });
-          return {
-            reply: parsed.reply || execRes.naturalSummary || '',
-            action: latestAction,
-            toolExecuted,
-            naturalSummary: lastNaturalSummary
-          };
+          return await handleParsedSingleShotAction(parsed);
         }
-        const finalText = parsed.reply || lastNaturalSummary || '';
+
+        const candidateText = parsed.reply || '';
+        const isStallOrRefusal =
+          user.isAdmin &&
+          !toolExecuted &&
+          (isStallingOrPlaceholderReply(candidateText) || isFalseAdminRefusalReply(candidateText));
+
+        if (isStallOrRefusal) {
+          if (!adminCorrectionUsed) {
+            adminCorrectionUsed = true;
+            if (candidateText) {
+              messages.push({ role: 'assistant', content: candidateText });
+            }
+            messages.push({
+              role: 'user',
+              content:
+                '[SYSTEM CORRECTION: You ARE speaking with an AUTHORIZED ADMIN and you ALREADY have live tools wired to DATA_DIR (admin_stats, admin_list_users, admin_manage_user_record, admin_list_files, admin_list_filters, etc.). Do NOT write placeholder text like "collecting info" and do NOT falsely claim you cannot view user/bot info. Invoke the matching tool function NOW.]'
+            });
+            continue;
+          }
+          const detLookup = inferDeterministicAdminLookupTool(userMessage);
+          if (detLookup) {
+            await executeSingleToolAndRecord(detLookup.tool, detLookup.args);
+            return await runPostToolSynthesisFallback(null);
+          }
+        }
+
+        if (toolExecuted) {
+          return await finalizePostToolCandidateReply(candidateText || lastNaturalSummary || '');
+        }
+
+        const finalText = candidateText || lastNaturalSummary || '';
         if (!finalText) {
           const emptyErr = new Error(`Empty response from ${provider.name}`);
           (emptyErr as any).toolCallStageFailed = true;
@@ -3189,32 +3984,31 @@ async function callSingleAIProviderWithTools(params: {
           };
         }
 
-        const toolRes = await executeTool(tcName, tcArgs);
-        toolExecuted = true;
-        if (toolRes.naturalSummary) lastNaturalSummary = toolRes.naturalSummary;
-        if (toolRes.actionEffect && toolRes.actionEffect.type !== 'none') latestAction = toolRes.actionEffect;
+        const toolRes = await executeSingleToolAndRecord(tcName, tcArgs);
         if (toolRes.stopAfterTool) stopNow = true;
-        executedToolRecords.push({
-          tool: tcName,
-          summary: toolRes.naturalSummary,
-          data: toolRes.data || {}
-        });
 
         messages.push({
           role: 'tool',
           tool_call_id: tc.id,
-          content: JSON.stringify(toolRes.data)
+          content: JSON.stringify({
+            ...toolRes.data,
+            authoritativeSummary: toolRes.naturalSummary || ''
+          })
         });
       }
 
       if (stopNow) {
         return {
-          reply: lastNaturalSummary || '',
+          reply: lastNaturalSummary || 'Done.',
           action: latestAction,
           toolExecuted,
           naturalSummary: lastNaturalSummary
         };
       }
+    }
+
+    if (toolExecuted && executedToolRecords.length > 0) {
+      return await runPostToolSynthesisFallback(null);
     }
 
     return {
@@ -3283,6 +4077,7 @@ export function getActiveConfirmedProviders(aiConfig?: AIConfig | null): AIProvi
 export interface AIExecutionDeps {
   callProvider?: typeof callSingleAIProvider;
   executeTool?: AIToolExecutor;
+  onPhaseChange?: (phase: AIPhase) => Promise<void> | void;
   onProviderStatus?: (
     providerId: string,
     status: { ok: boolean; error?: string; fatalAuth?: boolean }
@@ -3312,6 +4107,17 @@ export async function runAIAgentWithFailover(params: {
     return {
       ok: true,
       reply: buildNonAdminRefusalMessage(cleanUserMessage),
+      action: { type: 'none' },
+      failoverAttempts: 0
+    };
+  }
+
+  if (isBotSourceCodeMutationRequest(cleanUserMessage)) {
+    return {
+      ok: true,
+      reply: user.isAdmin
+        ? buildSourceCodeBoundaryMessage(cleanUserMessage)
+        : buildNonAdminRefusalMessage(cleanUserMessage),
       action: { type: 'none' },
       failoverAttempts: 0
     };
@@ -3438,25 +4244,45 @@ export async function runAIAgentWithFailover(params: {
           let finalReply = sanitizeOutboundAIText(parsed.reply);
           let ranTool = false;
 
-          if (parsed.action.type !== 'none' && deps?.executeTool) {
+          if (parsed.action.type !== 'none') {
             const execRes = await toolExecutor(parsed.action.type, parsed.action);
             ranTool = true;
-            finalAction = execRes.actionEffect || { type: 'none' };
-            if (!finalReply && execRes.naturalSummary) {
-              finalReply = sanitizeOutboundAIText(execRes.naturalSummary);
-            }
-          } else if (parsed.action.type !== 'none') {
-            // Execute default catalog validation for deliver_item/setup_help so missing items never leak raw/empty replies
-            const execRes = await toolExecutor(parsed.action.type, parsed.action);
-            ranTool = true;
-            if (parsed.action.type === 'deliver_item' && execRes.data?.found === false) {
+            if (parsed.action.type === 'deliver_item' && execRes.data?.found === false && !deps?.executeTool) {
               finalAction = { type: 'none' };
-              finalReply = finalReply || execRes.naturalSummary || 'Sorry, the requested item was not found.';
+              finalReply = execRes.naturalSummary || finalReply || 'Sorry, the requested item was not found.';
             } else {
-              finalAction = execRes.actionEffect || parsed.action;
-              if (!finalReply && execRes.naturalSummary) {
-                finalReply = sanitizeOutboundAIText(execRes.naturalSummary);
+              finalAction = execRes.actionEffect || (deps?.executeTool ? { type: 'none' } : parsed.action);
+              const rec: ExecutedToolRecord = {
+                tool: parsed.action.type,
+                ok: Boolean(execRes.ok),
+                summary: execRes.naturalSummary,
+                data: execRes.data || {}
+              };
+              const audit = auditPostToolReplyGrounding(finalReply, [rec], userMessage);
+              if (
+                !audit.ok ||
+                parsed.action.type.startsWith('admin_') ||
+                parsed.action.type === 'list_items' ||
+                parsed.action.type === 'query_memory'
+              ) {
+                finalReply = sanitizeOutboundAIText(
+                  formatDeterministicGroundedSummary([rec], userMessage) || execRes.naturalSummary || finalReply
+                );
               }
+            }
+          } else if (user.isAdmin && (isStallingOrPlaceholderReply(finalReply) || isFalseAdminRefusalReply(finalReply))) {
+            const detLookup = inferDeterministicAdminLookupTool(userMessage);
+            if (detLookup) {
+              const execRes = await toolExecutor(detLookup.tool, detLookup.args);
+              ranTool = true;
+              finalAction = execRes.actionEffect || { type: 'none' };
+              const rec: ExecutedToolRecord = {
+                tool: detLookup.tool,
+                ok: Boolean(execRes.ok),
+                summary: execRes.naturalSummary,
+                data: execRes.data || {}
+              };
+              finalReply = sanitizeOutboundAIText(formatDeterministicGroundedSummary([rec], userMessage));
             }
           }
 
@@ -3480,7 +4306,8 @@ export async function runAIAgentWithFailover(params: {
           history,
           userMessage,
           user,
-          executeTool: toolExecutor
+          executeTool: toolExecutor,
+          onPhaseChange: deps?.onPhaseChange
         });
 
         if (toolResult.action.type.startsWith('admin_') && !user.isAdmin) {
@@ -3527,6 +4354,9 @@ export async function runAIAgentWithFailover(params: {
         console.warn(`[AI Failover] Provider "${provider.name}" (${provider.provider} / ${modelId}) failed:`, redactedErrMsg);
         if (isFatalProviderAuthError(err)) {
           providerHadFatalAuth = true;
+          break;
+        }
+        if (shouldHaltModelChainOnError(err)) {
           break;
         }
         continue;

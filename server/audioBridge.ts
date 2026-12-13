@@ -8,13 +8,22 @@ import { AIConfig, AIMemoryEntry, AIProviderConfig, ItemRecord } from './storage
 import {
   AIAgentTurnResult,
   AIConversationTurn,
+  AIPhase,
   AIToolExecutor,
   AIUserProfile,
+  ExecutedToolRecord,
+  auditPostToolReplyGrounding,
   buildNonAdminRefusalMessage,
+  buildSourceCodeBoundaryMessage,
   buildSystemInstruction,
   createDefaultCatalogToolExecutor,
+  formatDeterministicGroundedSummary,
   getActiveConfirmedProviders,
+  inferDeterministicAdminLookupTool,
+  isBotSourceCodeMutationRequest,
   isExplicitAdminPrivilegeRequest,
+  isFalseAdminRefusalReply,
+  isStallingOrPlaceholderReply,
   isValidExternalAiBaseUrl,
   parseAIJsonPayload,
   sanitizeOutboundAIText
@@ -59,6 +68,7 @@ export interface AudioBridgeDeps {
   }) => Promise<string>;
   callLocalCliTranscribe?: (audio: PreparedAudioPayload) => Promise<string>;
   executeTool?: AIToolExecutor;
+  onPhaseChange?: (phase: AIPhase) => Promise<void> | void;
   onProviderStatus?: (providerId: string, status: { ok: boolean; error?: string }) => Promise<void> | void;
 }
 
@@ -488,6 +498,15 @@ export async function tryDirectNativeAudioTurn(params: {
     };
   }
 
+  if (caption && isBotSourceCodeMutationRequest(caption)) {
+    return {
+      ok: true,
+      reply: user.isAdmin ? buildSourceCodeBoundaryMessage(caption) : buildNonAdminRefusalMessage(caption),
+      action: { type: 'none' },
+      failoverAttempts: 0
+    };
+  }
+
   const activeProviders = getActiveConfirmedProviders(aiConfig);
   const topProvider = activeProviders[0];
   if (!topProvider || !providerSupportsNativeAudio(topProvider)) {
@@ -532,18 +551,51 @@ export async function tryDirectNativeAudioTurn(params: {
     let finalAction = parsed.action;
     let finalReply = sanitizeOutboundAIText(parsed.reply);
     let ranTool = false;
+    const hintQuery = caption || parsed.reply || '';
 
     if (parsed.action.type !== 'none') {
       const exec = deps?.executeTool || createDefaultCatalogToolExecutor(items, user);
       const execRes = await exec(parsed.action.type, parsed.action);
+      await deps?.onPhaseChange?.('thinking');
       ranTool = Boolean(deps?.executeTool);
       if (execRes.actionEffect) {
         finalAction = execRes.actionEffect;
       } else if (parsed.action.type === 'deliver_item' && execRes.data?.found === false) {
         finalAction = { type: 'none' };
       }
-      if (!finalReply && execRes.naturalSummary) {
-        finalReply = sanitizeOutboundAIText(execRes.naturalSummary);
+      const rec: ExecutedToolRecord = {
+        tool: parsed.action.type,
+        ok: Boolean(execRes.ok),
+        summary: execRes.naturalSummary,
+        data: execRes.data || {}
+      };
+      const audit = auditPostToolReplyGrounding(finalReply, [rec], hintQuery);
+      if (
+        !audit.ok ||
+        parsed.action.type.startsWith('admin_') ||
+        parsed.action.type === 'list_items' ||
+        parsed.action.type === 'query_memory' ||
+        (parsed.action.type === 'deliver_item' && execRes.data?.found === false)
+      ) {
+        finalReply = sanitizeOutboundAIText(
+          formatDeterministicGroundedSummary([rec], hintQuery) || execRes.naturalSummary || finalReply
+        );
+      }
+    } else if (user.isAdmin && (isStallingOrPlaceholderReply(finalReply) || isFalseAdminRefusalReply(finalReply))) {
+      const detLookup = inferDeterministicAdminLookupTool(hintQuery);
+      if (detLookup) {
+        const exec = deps?.executeTool || createDefaultCatalogToolExecutor(items, user);
+        const execRes = await exec(detLookup.tool, detLookup.args);
+        await deps?.onPhaseChange?.('thinking');
+        ranTool = Boolean(deps?.executeTool);
+        finalAction = execRes.actionEffect || { type: 'none' };
+        const rec: ExecutedToolRecord = {
+          tool: detLookup.tool,
+          ok: Boolean(execRes.ok),
+          summary: execRes.naturalSummary,
+          data: execRes.data || {}
+        };
+        finalReply = sanitizeOutboundAIText(formatDeterministicGroundedSummary([rec], hintQuery));
       }
     }
 

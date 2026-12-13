@@ -167,7 +167,7 @@ export const BotSwitcherModal: React.FC<BotSwitcherModalProps> = ({
   const modalContent = (
     <div 
       onClick={onClose}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px]"
+      className="app-theme-shell fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/80 backdrop-blur-[6px]"
     >
       <div 
         className="w-full max-w-md md:max-w-3xl max-h-[90dvh] flex flex-col rounded-3xl glass-water-card border p-4 sm:p-5 text-[var(--text-primary)] relative overflow-hidden"
@@ -198,7 +198,8 @@ export const BotSwitcherModal: React.FC<BotSwitcherModalProps> = ({
           </div>
           <button
             onClick={onClose}
-            className="tap w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center cursor-pointer shrink-0"
+            aria-label="Close modal"
+            className="tap app-close-btn w-8 h-8 rounded-full border border-transparent bg-white/10 hover:bg-white/20 text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -311,7 +312,8 @@ export const BotSwitcherModal: React.FC<BotSwitcherModalProps> = ({
                             type="button"
                             onClick={() => setDeleteConfirmId(bot.id)}
                             title="Remove cloned bot"
-                            className="w-7 h-7 rounded-lg bg-white/5 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-400 flex items-center justify-center transition-all cursor-pointer border border-white/10 hover:border-rose-500/30"
+                            aria-label="Remove cloned bot"
+                            className="app-danger-icon-btn w-7 h-7 rounded-lg bg-white/5 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-400 flex items-center justify-center transition-all cursor-pointer border border-white/10 hover:border-rose-500/30"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>

@@ -46,7 +46,10 @@ function escapeRegExp(str: string): string {
 function stripLeadingSourceTag(message: string, source: string, botId?: string): string {
   let clean = message.trim();
   if (source) {
-    const srcPattern = new RegExp(`^(?:[\\u{1F300}-\\u{1FAFF}\\u2600-\\u27BF❌✅⚠️ℹ️🚀💾🔄🤖📡🔥⚡]+\\s*)?\\[${escapeRegExp(source)}\\]\\s*`, 'u');
+    const srcPattern = new RegExp(
+      `^(?:[\\u{1F300}-\\u{1FAFF}\\u2600-\\u27BF❌✅⚠️ℹ️🚀💾🔄🤖📡🔥⚡]+\\s*)?\\[${escapeRegExp(source)}(?::[^\\]]+)?\\]\\s*`,
+      'u'
+    );
     clean = clean.replace(srcPattern, '');
   }
   if (botId) {

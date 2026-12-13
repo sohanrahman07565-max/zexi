@@ -1,0 +1,408 @@
+/* ==========================================================================
+   GLASS-NEON DROP-IN VISUAL LAYER (60fps Mobile-First, 3-Theme Compatible)
+   Imported right after index.css — zero component or logic changes required.
+   ========================================================================== */
+
+@property --angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+/* ---------- 1. ANIMATED AURORA BACKGROUND (GPU transform-only) ---------- */
+.aurora {
+  isolation: isolate;
+}
+
+.aurora::before,
+.aurora::after {
+  content: "";
+  position: absolute;
+  width: 72vmax;
+  height: 72vmax;
+  border-radius: 50%;
+  pointer-events: none;
+  will-change: transform;
+  opacity: 0.42;
+}
+
+.aurora::before {
+  top: -26vmax;
+  left: -18vmax;
+  background: radial-gradient(
+    circle at 45% 45%,
+    color-mix(in srgb, var(--a) 34%, transparent) 0%,
+    color-mix(in srgb, var(--a3) 18%, transparent) 42%,
+    transparent 70%
+  );
+  animation: fx-aurora-a 24s ease-in-out infinite alternate;
+}
+
+.aurora::after {
+  bottom: -28vmax;
+  right: -18vmax;
+  background: radial-gradient(
+    circle at 55% 55%,
+    color-mix(in srgb, var(--a2) 30%, transparent) 0%,
+    color-mix(in srgb, var(--a) 16%, transparent) 44%,
+    transparent 72%
+  );
+  animation: fx-aurora-b 30s ease-in-out infinite alternate;
+}
+
+:root[data-theme="light"] .aurora::before,
+:root[data-theme="light"] .aurora::after {
+  opacity: 0.26;
+}
+
+@keyframes fx-aurora-a {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(10vw, 7vh, 0) scale(1.08); }
+}
+
+@keyframes fx-aurora-b {
+  0% { transform: translate3d(0, 0, 0) scale(1.04); }
+  100% { transform: translate3d(-9vw, -8vh, 0) scale(0.96); }
+}
+
+/* Keep will-change strictly reserved for aurora blobs */
+.lg-pill,
+.live-console-dots-active .live-console-dot {
+  will-change: auto;
+}
+
+/* ---------- 2. TRUE GLASSMORPHISM (12px mobile / 16px desktop, 0 nesting) ---------- */
+.app-theme-shell :is(.glass, .glass-panel, .glass-water-card) {
+  position: relative;
+  contain: layout paint;
+  background: linear-gradient(
+    155deg,
+    color-mix(in srgb, var(--glass-bg) 90%, #ffffff 10%),
+    color-mix(in srgb, var(--glass-bg) 96%, var(--a) 4%)
+  ) !important;
+  backdrop-filter: blur(12px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(12px) saturate(160%) !important;
+  border: 1px solid var(--glass-border) !important;
+  border-top-color: var(--glass-top-edge) !important;
+  box-shadow:
+    inset 0 1px 0 var(--glass-top-edge),
+    var(--shadow-card) !important;
+}
+
+.lg-nav {
+  backdrop-filter: blur(12px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(12px) saturate(160%) !important;
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--nav-bg) 92%, #ffffff 8%),
+    var(--nav-bg)
+  ) !important;
+  border-top-color: var(--glass-top-edge) !important;
+  box-shadow:
+    inset 0 1px 0 var(--glass-top-edge),
+    var(--shadow-nav) !important;
+}
+
+@media (min-width: 768px) {
+  .app-theme-shell :is(.glass, .glass-panel, .glass-water-card),
+  .lg-nav {
+    backdrop-filter: blur(16px) saturate(160%) !important;
+    -webkit-backdrop-filter: blur(16px) saturate(160%) !important;
+  }
+}
+
+/* Prevent nested backdrop-filter & keep <= 6 blurred layers visible at once */
+.fixed.inset-0[class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.app-theme-shell :is(.glass, .glass-panel, .glass-water-card, .lg-nav, .more-menu-grid)
+  :is(.glass, .glass-panel, .glass-water-card, .more-menu-item, [class*="backdrop-blur"]),
+.app-theme-shell .space-y-2 > :is(.glass, .glass-panel, .glass-water-card),
+.app-theme-shell .grid > :is(.glass, .glass-panel, .glass-water-card):nth-child(n + 5) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Inner rows/boxes: subtle glass + accent border on hover (no heavy blur) */
+.app-theme-shell :is(.glass, .glass-panel, .glass-water-card)
+  :is(.glass, .glass-panel, .glass-water-card),
+.app-theme-shell .space-y-2 > :is(.glass, .glass-panel, .glass-water-card),
+.app-theme-shell .more-menu-item {
+  transition: border-color 0.16s ease, transform 0.16s var(--spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.app-theme-shell :is(.glass, .glass-panel, .glass-water-card)
+  :is(.glass, .glass-panel, .glass-water-card):hover,
+.app-theme-shell .space-y-2 > :is(.glass, .glass-panel, .glass-water-card):hover,
+.app-theme-shell .more-menu-item:hover {
+  border-color: color-mix(in srgb, var(--a) 48%, var(--glass-border)) !important;
+}
+
+/* Long lists: browser-level offscreen skip */
+.app-theme-shell .space-y-2 > :is(.glass, .glass-panel, .glass-water-card, .fx-row),
+.app-theme-shell .overflow-y-auto > .space-y-2 > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
+
+/* ---------- 3. ROTATING COLOUR RING (TOP-LEVEL CONTAINERS ONLY) ---------- */
+@keyframes fx-ring-spin {
+  to { --angle: 360deg; }
+}
+
+.app-theme-shell .lg-hero::before,
+.app-theme-shell .glass-water-card::before,
+.app-theme-shell .grid > :is(.glass, .glass-panel, .glass-water-card):nth-child(-n + 8)::before,
+.app-theme-shell .fixed.inset-0 > :is(.glass, .glass-panel, .glass-water-card)::before,
+.lg-nav::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.25px;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  background: conic-gradient(
+    from var(--angle),
+    transparent 0deg 55deg,
+    var(--a3) 115deg,
+    var(--a) 180deg,
+    var(--a2) 245deg,
+    transparent 305deg 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: fx-ring-spin 7.5s linear infinite;
+  opacity: 0.78;
+}
+
+/* Never render rings on nested cards or list rows */
+.app-theme-shell :is(.glass, .glass-panel, .glass-water-card) :is(.glass, .glass-panel, .glass-water-card)::before,
+.app-theme-shell .space-y-2 > :is(.glass, .glass-panel, .glass-water-card)::before {
+  content: none !important;
+}
+
+/* ---------- 4. HOVER / PRESS GLOW ONLY (ZERO IDLE BLUR COST) ---------- */
+.app-theme-shell :is(.glass, .glass-panel, .glass-water-card, .card-interactive, .btn-solid):not(.lg-col)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  background: radial-gradient(
+    circle at var(--fx-x, 50%) var(--fx-y, 50%),
+    color-mix(in srgb, var(--a) 30%, transparent) 0%,
+    color-mix(in srgb, var(--a3) 14%, transparent) 38%,
+    transparent 70%
+  );
+  transition: opacity 0.2s ease;
+}
+
+.app-theme-shell :is(.glass, .glass-panel, .glass-water-card, .card-interactive, .btn-solid):not(.lg-col):is(:hover, :active, .fx-press)::after {
+  opacity: 1;
+  filter: blur(8px);
+}
+
+/* ---------- 5. SHIMMER ON BIG NUMBERS & PRIMARY BUTTONS (TRANSFORM/OPACITY ONLY) ---------- */
+.lg-big {
+  background: linear-gradient(125deg, var(--text-primary) 15%, var(--a3) 56%, var(--a) 95%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  animation: fx-num-shimmer 4.5s ease-in-out infinite;
+}
+
+@keyframes fx-num-shimmer {
+  0%, 100% { opacity: 0.9; transform: translateZ(0); }
+  50% { opacity: 1; transform: translateZ(0); }
+}
+
+.btn-solid {
+  position: relative;
+  overflow: hidden;
+  border-color: color-mix(in srgb, var(--a3) 40%, rgba(255, 255, 255, 0.25)) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 6px 18px -6px color-mix(in srgb, var(--a) 55%, transparent);
+}
+
+.btn-solid::before {
+  content: "";
+  position: absolute;
+  inset: -20% -60%;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    110deg,
+    transparent 35%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 65%
+  );
+  transform: translate3d(-85%, 0, 0);
+  animation: fx-btn-sheen 4.8s ease-in-out infinite;
+}
+
+@keyframes fx-btn-sheen {
+  0%, 58% { transform: translate3d(-85%, 0, 0); opacity: 0; }
+  72% { opacity: 0.9; }
+  100% { transform: translate3d(85%, 0, 0); opacity: 0; }
+}
+
+/* ---------- 6. SPRING TAP, RIPPLE, NAV PILL GLOW, INPUTS & ENTRANCES ---------- */
+.tap,
+.card-interactive,
+.btn-solid {
+  transition: transform 0.22s var(--spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color 0.16s ease, opacity 0.16s ease;
+}
+
+.tap:active,
+.card-interactive:active,
+.btn-solid:active,
+.fx-press {
+  transform: scale(0.94) !important;
+}
+
+.fx-rel {
+  position: relative !important;
+}
+
+.fx-ripple-wrap {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.fx-ripple {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--a3) 65%, #ffffff 35%) 0%,
+    color-mix(in srgb, var(--a) 35%, transparent) 55%,
+    transparent 72%
+  );
+  transform: scale(0);
+  opacity: 0.55;
+  animation: fx-ripple-out 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes fx-ripple-out {
+  to {
+    transform: scale(var(--fx-s, 8));
+    opacity: 0;
+  }
+}
+
+.lg-pill {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--a) 26%, var(--nav-pill-bg)),
+    color-mix(in srgb, var(--a3) 18%, var(--nav-pill-bg))
+  ) !important;
+  border-color: color-mix(in srgb, var(--a3) 48%, var(--nav-pill-border)) !important;
+  box-shadow:
+    0 0 18px -3px color-mix(in srgb, var(--a) 50%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+
+.lg-nb.on svg {
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--a) 55%, transparent));
+}
+
+/* Staggered card entrance & springy modal pop-in */
+@keyframes fx-rise {
+  from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.985); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+.lg-rise {
+  animation: fx-rise 0.36s var(--spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  animation-delay: calc(var(--i, 0) * 45ms);
+}
+
+@keyframes fx-modal-pop {
+  from { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.94); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+.fixed.inset-0 > :is(.glass, .glass-panel, .glass-water-card) {
+  animation: fx-modal-pop 0.26s var(--spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+/* Glowing input focus ring */
+.app-theme-shell :is(input:not([type="checkbox"]):not([type="radio"]):not([type="color"]), textarea, select):focus {
+  border-color: var(--a) !important;
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--a) 24%, transparent),
+    0 0 14px color-mix(in srgb, var(--a3) 18%, transparent) !important;
+  outline: none;
+}
+
+/* Thin gradient scrollbar */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, var(--a3), var(--a), var(--a2));
+  border-radius: 9999px;
+}
+
+/* ---------- 7. PAUSED / LITE MODE / REDUCED MOTION ---------- */
+:root[data-fx-paused="1"] *,
+:root[data-fx-paused="1"] *::before,
+:root[data-fx-paused="1"] *::after {
+  animation-play-state: paused !important;
+}
+
+:root[data-fx="lite"] .aurora::before,
+:root[data-fx="lite"] .aurora::after,
+:root[data-fx="lite"] .lg-big,
+:root[data-fx="lite"] .btn-solid::before,
+:root[data-fx="lite"] .lg-hero::before,
+:root[data-fx="lite"] .grid > :is(.glass, .glass-panel, .glass-water-card)::before,
+:root[data-fx="lite"] .fixed.inset-0 > :is(.glass, .glass-panel, .glass-water-card)::before,
+:root[data-fx="lite"] .lg-nav::before {
+  animation: none !important;
+}
+
+:root[data-fx="lite"] .btn-solid::before {
+  opacity: 0 !important;
+}
+
+:root[data-fx="lite"] .app-theme-shell :is(.glass, .glass-panel, .glass-water-card),
+:root[data-fx="lite"] .lg-nav {
+  backdrop-filter: blur(6px) !important;
+  -webkit-backdrop-filter: blur(6px) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aurora::before,
+  .aurora::after,
+  .lg-big,
+  .btn-solid::before,
+  .lg-rise,
+  .fixed.inset-0 > :is(.glass, .glass-panel, .glass-water-card),
+  .app-theme-shell :is(.glass, .glass-panel, .glass-water-card, .lg-hero, .lg-nav)::before {
+    animation: none !important;
+  }
+  .tap:active,
+  .card-interactive:active,
+  .btn-solid:active,
+  .fx-press {
+    transform: none !important;
+  }
+}

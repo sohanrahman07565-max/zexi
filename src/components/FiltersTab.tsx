@@ -676,7 +676,7 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
           4. Action Buttons: [ Cancel ] and [ Save ]
           ========================================================================= */}
       {isAddModalOpen && createPortal(
-        <div className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-[6px] flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div className="app-theme-shell fixed inset-0 z-[100] bg-black/75 backdrop-blur-[6px] flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <div className="glass-panel border border-zinc-800 w-full max-w-md md:max-w-xl rounded-3xl p-4 sm:p-5 max-h-[90dvh] overflow-y-auto overscroll-contain space-y-4 shadow-2xl">
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
@@ -691,7 +691,8 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
               <button
                 type="button"
                 onClick={() => setIsAddModalOpen(false)}
-                className="p-1 rounded-xl bg-zinc-800/80 text-zinc-400 hover:text-white cursor-pointer shrink-0"
+                aria-label="Close modal"
+                className="app-close-btn p-1.5 rounded-xl border border-transparent bg-zinc-800/80 text-zinc-400 hover:text-white cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -865,7 +866,7 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
           "EDIT FILTER" MODAL
           ========================================================================= */}
       {isEditModalOpen && selectedItem && createPortal(
-        <div className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-[6px] flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div className="app-theme-shell fixed inset-0 z-[100] bg-black/75 backdrop-blur-[6px] flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <div className="glass-panel border border-zinc-800 w-full max-w-md md:max-w-xl rounded-3xl p-4 sm:p-5 max-h-[90dvh] overflow-y-auto overscroll-contain space-y-4 shadow-2xl">
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
@@ -883,7 +884,8 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
                   setIsEditModalOpen(false);
                   setSelectedItem(null);
                 }}
-                className="p-1 rounded-xl bg-zinc-800/80 text-zinc-400 hover:text-white cursor-pointer shrink-0"
+                aria-label="Close modal"
+                className="app-close-btn p-1.5 rounded-xl border border-transparent bg-zinc-800/80 text-zinc-400 hover:text-white cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1040,7 +1042,7 @@ const FiltersTabComponent: React.FC<FiltersTabProps> = ({
           DELETE CONFIRMATION DIALOG
           ========================================================================= */}
       {deleteConfirmItem && createPortal(
-        <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div className="app-theme-shell fixed inset-0 z-[100] bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <div className="glass-panel border border-rose-500/40 w-full max-w-sm rounded-3xl p-4 sm:p-5 max-h-[90dvh] overflow-y-auto space-y-4 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-500/20 text-rose-400 flex items-center justify-center shrink-0">
